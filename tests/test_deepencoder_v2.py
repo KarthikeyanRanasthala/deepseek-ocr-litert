@@ -20,6 +20,7 @@ from deepseek_ocr_litert.config import (
 )
 from deepseek_ocr_litert.vision_encoder_v2 import (
     DeepEncoderV2VisionAdapter,
+    DeepEncoderV2VisionEncoder,
     Qwen2Decoder2EncoderExport,
     Qwen2VisualAttention,
     Qwen2VisualRMSNorm,
@@ -28,8 +29,12 @@ from deepseek_ocr_litert.vision_encoder_v2 import (
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
-from benchmark_deepseek_ocr2 import compute_ocr_metrics, normalize_ocr_text  # noqa: E402
-from build_deepseek_ocr2 import resolve_ocr2_preset_options  # noqa: E402
+from benchmark_deepseek_ocr2 import benchmark_model, compute_ocr_metrics, normalize_ocr_text  # noqa: E402
+from build_deepseek_ocr2 import (  # noqa: E402
+    DEFAULT_SOURCE_DATE_EPOCH,
+    EXPORTER_CACHE_VER,
+    resolve_ocr2_preset_options,
+)
 
 
 def test_causal_flow_mask_quadrants():
@@ -282,8 +287,10 @@ def test_qwen2_rmsnorm_metal_fp16_extremes_and_overflow_regression(tmp_path: Pat
             torch.full((64, 896), 1e-3),
             torch.full((64, 896), 1e-2),
             torch.full((64, 896), 649.25),
+            torch.full((64, 896), -649.25),
             torch.full((64, 896), 10000.0),
             torch.cat([torch.full((64, 1), 649.25), torch.zeros(64, 895)], dim=-1),
+            torch.cat([torch.full((64, 1), -649.25), torch.zeros(64, 895)], dim=-1),
             torch.cat([torch.full((64, 1), 1e-4), torch.zeros(64, 895)], dim=-1),
         ]
         for x in cases:
@@ -327,12 +334,29 @@ def test_symmetric_ocr_normalizer_identity_and_literal_preservation():
         "<table><tr><td>Item</td><td>Qty</td></tr><tr><td>M4 Pro</td><td>2</td></tr></table>"
     )
     assert normalize_ocr_text(grounded) == "INVOICE #INV-2026-0842 Item Qty M4 Pro 2"
+    assert normalize_ocr_text("def apply_neox_rope(x): return x1 * cos_h") == "def apply_neox_rope(x): return x1 * cos_h"
     manifest_p = REPO_ROOT / "artifacts" / "ocr2_eval_fixtures" / "manifest.json"
     if manifest_p.is_file():
         for item in json.loads(manifest_p.read_text(encoding="utf-8")):
             gt = item["ground_truth_text"]
             m = compute_ocr_metrics(gt, gt)
             assert m["cer"] == 0.0 and m["wer"] == 0.0, f"Identity failed on {item['id']}: {m}"
+
+
+def test_ocr2_invariants_defaults_and_prompt_stripping():
+    """Catches accidental regressions in prompt stripping, RoPE theta, RMSNorm defaults, and cache versioning."""
+    import inspect
+
+    assert not MODEL_PROFILES["deepseek_ocr_2"].default_prompt.endswith(" ")
+    assert not MODEL_PROFILES["deepseek_ocr_v1"].default_prompt.endswith(" ")
+    sig = inspect.signature(benchmark_model)
+    assert not str(sig.parameters["prompt_suffix"].default).endswith(" ")
+    assert DeepEncoderV2Config().qwen2_rope_theta == 1_000_000.0
+    assert EXPORTER_CACHE_VER == "ocr2_v2"
+    assert isinstance(DEFAULT_SOURCE_DATE_EPOCH, int) and DEFAULT_SOURCE_DATE_EPOCH > 0
+    tiny_enc = DeepEncoderV2VisionEncoder(DeepEncoderV2Config(image_size=1024, sam_num_layers=1, qwen2_num_layers=1))
+    assert tiny_enc.qwen2.norm.adaptive_fp16 is True
+    assert tiny_enc.qwen2.norm.var_scale is None
 
 
 OCR2_CKPT = REPO_ROOT / "artifacts" / "deepseek-ocr-2"

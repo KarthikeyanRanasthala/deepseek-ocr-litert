@@ -214,7 +214,11 @@ for BE in "${BE_LIST[@]}"; do
   if [[ -n "$PROMPT" ]]; then
     START_ARGS+=(--es prompt "$PROMPT")
   fi
-  "${ADB_CMD[@]}" shell "${START_ARGS[@]}"
+  REMOTE_START_CMD=""
+  for ARG in "${START_ARGS[@]}"; do
+    REMOTE_START_CMD+="$(printf '%q ' "$ARG")"
+  done
+  "${ADB_CMD[@]}" shell "$REMOTE_START_CMD"
 
   # Wait until persistent bench_log_${BE}.txt logs BENCH_DONE or RUN_ERROR, or app process exits
   LOG_FILE="${OUT_DIR}/android_${BE}_ctx${CTX}.log"

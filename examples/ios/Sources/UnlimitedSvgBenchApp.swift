@@ -336,6 +336,23 @@ final class BenchState: ObservableObject {
                 }
             }
 
+            guard selectedBackend == "gpu" || selectedBackend == "cpu" else {
+                self.log("RUN_ERROR unsupported backend '\(selectedBackend)' (expected gpu or cpu)")
+                return
+            }
+            guard resolvedTask == "svg" || resolvedTask == "ocr" else {
+                self.log("RUN_ERROR unsupported task '\(resolvedTask)' (expected svg or ocr)")
+                return
+            }
+            guard FileManager.default.fileExists(atPath: modelURL.path) else {
+                self.log("RUN_ERROR missing model at \(modelURL.path)")
+                return
+            }
+            guard FileManager.default.fileExists(atPath: imageURL.path) else {
+                self.log("RUN_ERROR missing image at \(imageURL.path)")
+                return
+            }
+
             let cacheDirName = "litert_cache_\(selectedBackend)_\(modelSlug)"
             let cacheURL = cachesRoot.appendingPathComponent(cacheDirName, isDirectory: true)
             if doCleanStorage {
@@ -361,23 +378,6 @@ final class BenchState: ObservableObject {
                 let impGB = Double(vals.volumeAvailableCapacityForImportantUsage ?? 0) / (1024.0 * 1024.0 * 1024.0)
                 let availGB = Double(vals.volumeAvailableCapacity ?? 0) / (1024.0 * 1024.0 * 1024.0)
                 self.log("STORAGE avail=\(String(format: "%.2f", availGB))GiB important_avail=\(String(format: "%.2f", impGB))GiB")
-            }
-
-            guard selectedBackend == "gpu" || selectedBackend == "cpu" else {
-                self.log("RUN_ERROR unsupported backend '\(selectedBackend)' (expected gpu or cpu)")
-                return
-            }
-            guard resolvedTask == "svg" || resolvedTask == "ocr" else {
-                self.log("RUN_ERROR unsupported task '\(resolvedTask)' (expected svg or ocr)")
-                return
-            }
-            guard FileManager.default.fileExists(atPath: modelURL.path) else {
-                self.log("RUN_ERROR missing model at \(modelURL.path)")
-                return
-            }
-            guard FileManager.default.fileExists(atPath: imageURL.path) else {
-                self.log("RUN_ERROR missing image at \(imageURL.path)")
-                return
             }
 
             do {

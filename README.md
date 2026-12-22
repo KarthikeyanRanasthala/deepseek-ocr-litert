@@ -2,7 +2,7 @@
 
 Standalone, direct-from-checkpoint, architecture-level **LiteRT / LiteRT-LM** conversion tooling, validated `.litertlm` model artifacts, and minimal official-SDK integration examples for the **DeepSeek-OCR VLM family**:
 - **`baidu/Unlimited-SVG`** (`DeepEncoder` `2048×2048` + sparse MoE decoder, **4K / 8K / 16K / 32K** contexts — released `v0.1.0`)
-- **`deepseek-ai/DeepSeek-OCR-2`** (`DeepEncoderV2` `1024×1024` SAM ViT-B + Qwen2-0.5B causal flow + sparse MoE decoder, **4K / 8K** single-view global OCR — Milestone 8A, verified on macOS M4 Pro GPU/CPU, Chrome WebGPU, physical iPhone 15 Metal GPU, and physical OnePlus Pad Lite CPU + Mali-G57 OpenCL GPU)
+- **`deepseek-ai/DeepSeek-OCR-2`** (`DeepEncoderV2` `1024×1024` SAM ViT-B + Qwen2-0.5B causal flow + sparse MoE decoder, **4K / 8K** single-view single-page global OCR — Milestone 8A, verified on macOS M4 Pro GPU/CPU, Chrome WebGPU, physical iPhone 15 Metal GPU, and physical OnePlus Pad Lite CPU + Mali-G57 OpenCL GPU)
 
 > **Core Project Direction:** We build optimized `.litertlm` artifacts and reproducible conversion tooling targeting **Google's unmodified official LiteRT-LM runtimes** (`litert-lm==0.21.0`, `litertlm-android:0.21.0`, `CLiteRTLM.xcframework v0.21.0`, `@litert-lm/core@0.22.0-nightly.20261220`) — **not** another custom inference runtime or SDK wrapper.  
 > **Prebuilt `.litertlm` Models (v0.1.0):** Download all 10 validated desktop, browser, and mobile artifacts + SHA-256 checksums on Hugging Face: **[`karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM`](https://huggingface.co/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM)**.  

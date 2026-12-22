@@ -118,6 +118,13 @@ def main() -> int:
             file=sys.stderr,
         )
 
+    if args.max_num_tokens is not None and args.max_num_tokens <= 0:
+        parser.error(f"--max-num-tokens must be > 0 (got {args.max_num_tokens})")
+    if args.max_output_tokens is not None and args.max_output_tokens <= 0:
+        parser.error(f"--max-output-tokens must be > 0 (got {args.max_output_tokens})")
+    if args.threads <= 0:
+        parser.error(f"--threads must be > 0 (got {args.threads})")
+
     max_num_tokens = (
         args.max_num_tokens
         if args.max_num_tokens is not None
@@ -145,33 +152,37 @@ def main() -> int:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 2
         t0 = time.perf_counter()
-        with lm.Engine(
-            str(args.model),
-            backend=be,
-            vision_backend=be,
-            max_num_images=1,
-            max_num_tokens=max_num_tokens,
-            cache_dir=str(args.cache_dir),
-            enable_benchmark=True,
-        ) as engine:
-            init_s = time.perf_counter() - t0
-            msg = lm.Message.user(
-                lm.Contents.of(lm.Content.ImageFile(str(prep_png)), full_prompt)
-            )
-            t_gen0 = time.perf_counter()
-            t_first = None
-            chunks: list[str] = []
-            with engine.create_conversation(max_output_tokens=max_output_tokens) as chat:
-                for chunk in chat.send_message_stream(msg):
-                    if t_first is None:
-                        t_first = time.perf_counter()
-                    piece = str(chunk)
-                    chunks.append(piece)
-                    if args.stream:
-                        sys.stdout.write(piece)
-                        sys.stdout.flush()
-                binfo = chat.get_benchmark_info()
-            t_end = time.perf_counter()
+        try:
+            with lm.Engine(
+                str(args.model),
+                backend=be,
+                vision_backend=be,
+                max_num_images=1,
+                max_num_tokens=max_num_tokens,
+                cache_dir=str(args.cache_dir),
+                enable_benchmark=True,
+            ) as engine:
+                init_s = time.perf_counter() - t0
+                msg = lm.Message.user(
+                    lm.Contents.of(lm.Content.ImageFile(str(prep_png)), full_prompt)
+                )
+                t_gen0 = time.perf_counter()
+                t_first = None
+                chunks: list[str] = []
+                with engine.create_conversation(max_output_tokens=max_output_tokens) as chat:
+                    for chunk in chat.send_message_stream(msg):
+                        if t_first is None:
+                            t_first = time.perf_counter()
+                        piece = str(chunk)
+                        chunks.append(piece)
+                        if args.stream:
+                            sys.stdout.write(piece)
+                            sys.stdout.flush()
+                    binfo = chat.get_benchmark_info()
+                t_end = time.perf_counter()
+        except Exception as exc:
+            print(f"ERROR: Failed to run LiteRT-LM model {args.model}: {exc}", file=sys.stderr)
+            return 1
 
     text = "".join(chunks)
     if args.stream:
