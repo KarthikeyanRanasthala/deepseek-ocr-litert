@@ -9,7 +9,8 @@ import CLiteRTLM
 ///
 /// Supports both interactive taps and headless CLI launches via `xcrun devicectl device process launch`:
 ///   --backend gpu|cpu --model <filename in Documents> --image <filename in Documents> \
-///   --ctx 4096 --repeat 2 [--no-residency|--enable-residency] --autorun
+///   --ctx 4096 --repeat 2 [--image-size 2048|1024] [--task svg|ocr] [--prompt <text>] \
+///   [--no-residency|--enable-residency] --autorun
 @main
 struct UnlimitedSvgBenchApp: App {
     @StateObject private var model = BenchState()
@@ -102,6 +103,11 @@ final class BenchState: ObservableObject {
     private var imageFileName = "play_icon.png"
     private var maxNumTokens: Int32 = 4096
     private var repeatCount: Int = 2
+    private var imageSizeOverride: Int = 0
+    private var taskModeOverride: String = ""
+    private var promptOverride: String? = nil
+    private var cleanStorage: Bool = false
+    private var resetCache: Bool = false
     // Default off on 6-8 GB iPhones to prevent Metal residency-set jetsam across repeated conversations.
     private var enableMetalResidency: Bool = ProcessInfo.processInfo.physicalMemory > UInt64(8) * 1024 * 1024 * 1024
     private var launched = false
@@ -152,9 +158,10 @@ final class BenchState: ObservableObject {
         return (physMB, availMB, totalGB)
     }
 
-    /// Unlimited-SVG 2048x2048 preprocessing: EXIF orientation via UIImage.draw, explicit sRGB
-    /// standard-range rendering, alpha composited on white, gray (127,127,127) letterbox pad.
-    private func preprocess2048(srcURL: URL, dstURL: URL) throws {
+    /// DeepSeek-OCR / Unlimited-SVG square preprocessing (2048x2048 or 1024x1024): EXIF orientation
+    /// via UIImage.draw, explicit sRGB standard-range rendering, alpha composited on white, gray
+    /// (127,127,127) letterbox pad.
+    private func preprocessImage(srcURL: URL, dstURL: URL, canvasSize: Int) throws {
         guard let uiImg = UIImage(contentsOfFile: srcURL.path) else {
             throw NSError(domain: "Bench", code: 1, userInfo: [NSLocalizedDescriptionKey: "Failed to load \(srcURL.path)"])
         }
@@ -169,7 +176,7 @@ final class BenchState: ObservableObject {
             throw NSError(domain: "Bench", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed to create sRGB color space"])
         }
 
-        let size: CGFloat = 2048.0
+        let size = CGFloat(canvasSize)
         let scale = min(size / pixelW, size / pixelH)
         let drawW = max(1.0, (pixelW * scale).rounded())
         let drawH = max(1.0, (pixelH * scale).rounded())
@@ -261,6 +268,11 @@ final class BenchState: ObservableObject {
             case "--image": if i + 1 < args.count { imageFileName = args[i + 1]; i += 1 }
             case "--ctx": if i + 1 < args.count { maxNumTokens = max(512, Int32(args[i + 1]) ?? 4096); i += 1 }
             case "--repeat": if i + 1 < args.count { repeatCount = max(1, Int(args[i + 1]) ?? 2); i += 1 }
+            case "--image-size": if i + 1 < args.count { imageSizeOverride = max(224, Int(args[i + 1]) ?? 0); i += 1 }
+            case "--task": if i + 1 < args.count { taskModeOverride = args[i + 1].lowercased(); i += 1 }
+            case "--prompt": if i + 1 < args.count { promptOverride = args[i + 1]; i += 1 }
+            case "--clean-storage": cleanStorage = true
+            case "--reset-cache": resetCache = true
             case "--no-residency": enableMetalResidency = false
             case "--enable-residency": enableMetalResidency = true
             case "--autorun": autorun = true
@@ -292,6 +304,25 @@ final class BenchState: ObservableObject {
         let ctxLen = max(512, maxNumTokens)
         let repeats = max(1, repeatCount)
         let residency = enableMetalResidency
+        let lowerModel = modelFileName.lowercased()
+        let isOcr2 = lowerModel.contains("ocr-2") || lowerModel.contains("ocr2")
+        let resolvedTask = taskModeOverride.isEmpty ? (isOcr2 ? "ocr" : "svg") : taskModeOverride
+        let resolvedSize = imageSizeOverride > 0 ? imageSizeOverride : (isOcr2 ? 1024 : 2048)
+        let resolvedPrompt = promptOverride ?? (
+            resolvedTask == "ocr"
+                ? "<image_soft_token>\n<|grounding|>Convert the document to markdown."
+                : "<image_soft_token> SVG:"
+        )
+        let modelStem = modelURL.deletingPathExtension().lastPathComponent
+        let modelSlug = modelStem.replacingOccurrences(
+            of: "[^A-Za-z0-9._-]",
+            with: "_",
+            options: .regularExpression
+        )
+
+        let cachesRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let doCleanStorage = cleanStorage
+        let doResetCache = resetCache
 
         DispatchQueue.global(qos: .userInitiated).async {
             var exitCode: Int32 = 1
@@ -305,8 +336,39 @@ final class BenchState: ObservableObject {
                 }
             }
 
+            let cacheDirName = "litert_cache_\(selectedBackend)_\(modelSlug)"
+            let cacheURL = cachesRoot.appendingPathComponent(cacheDirName, isDirectory: true)
+            if doCleanStorage {
+                let fm = FileManager.default
+                if let docsItems = try? fm.contentsOfDirectory(at: self.docsDir(), includingPropertiesForKeys: nil) {
+                    for item in docsItems where item.pathExtension.lowercased() == "litertlm" && item.lastPathComponent != self.modelFileName {
+                        try? fm.removeItem(at: item)
+                        self.log("CLEAN_STORAGE removed old model \(item.lastPathComponent)")
+                    }
+                }
+                if let cacheItems = try? fm.contentsOfDirectory(at: cachesRoot, includingPropertiesForKeys: nil) {
+                    for item in cacheItems where item.lastPathComponent.hasPrefix("litert_cache_") && item.lastPathComponent != cacheDirName {
+                        try? fm.removeItem(at: item)
+                        self.log("CLEAN_STORAGE removed old cache \(item.lastPathComponent)")
+                    }
+                }
+            }
+            if doResetCache {
+                try? FileManager.default.removeItem(at: cacheURL)
+                self.log("RESET_CACHE cleared \(cacheDirName)")
+            }
+            if let vals = try? self.docsDir().resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]) {
+                let impGB = Double(vals.volumeAvailableCapacityForImportantUsage ?? 0) / (1024.0 * 1024.0 * 1024.0)
+                let availGB = Double(vals.volumeAvailableCapacity ?? 0) / (1024.0 * 1024.0 * 1024.0)
+                self.log("STORAGE avail=\(String(format: "%.2f", availGB))GiB important_avail=\(String(format: "%.2f", impGB))GiB")
+            }
+
             guard selectedBackend == "gpu" || selectedBackend == "cpu" else {
                 self.log("RUN_ERROR unsupported backend '\(selectedBackend)' (expected gpu or cpu)")
+                return
+            }
+            guard resolvedTask == "svg" || resolvedTask == "ocr" else {
+                self.log("RUN_ERROR unsupported task '\(resolvedTask)' (expected svg or ocr)")
                 return
             }
             guard FileManager.default.fileExists(atPath: modelURL.path) else {
@@ -318,18 +380,16 @@ final class BenchState: ObservableObject {
                 return
             }
 
-            let cacheURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("litert_cache_\(selectedBackend)", isDirectory: true)
             do {
                 try FileManager.default.createDirectory(at: cacheURL, withIntermediateDirectories: true)
             } catch {
                 self.log("RUN_ERROR create cache dir failed: \(error.localizedDescription)")
                 return
             }
-            let prepURL = cacheURL.appendingPathComponent("prepared_2048.png")
+            let prepURL = cacheURL.appendingPathComponent("prepared_\(resolvedSize).png")
 
             do {
-                try self.preprocess2048(srcURL: imageURL, dstURL: prepURL)
+                try self.preprocessImage(srcURL: imageURL, dstURL: prepURL, canvasSize: resolvedSize)
             } catch {
                 self.log("RUN_ERROR preprocess failed: \(error.localizedDescription)")
                 return
@@ -372,13 +432,13 @@ final class BenchState: ObservableObject {
             defer { litert_lm_engine_delete(eng) }
 
             let mInit = self.memoryStats()
-            self.log("ENGINE_INIT backend=\(selectedBackend) residency=\(residency) ctx=\(ctxLen) init_s=\(String(format: "%.3f", initSec)) phys=\(String(format: "%.0f", mInit.physMB))MiB avail=\(String(format: "%.0f", mInit.availMB))MiB")
+            self.log("ENGINE_INIT backend=\(selectedBackend) task=\(resolvedTask) img_size=\(resolvedSize) residency=\(residency) ctx=\(ctxLen) init_s=\(String(format: "%.3f", initSec)) phys=\(String(format: "%.0f", mInit.physMB))MiB avail=\(String(format: "%.0f", mInit.availMB))MiB")
 
             let msgDict: [String: Any] = [
                 "role": "user",
                 "content": [
                     ["type": "image", "path": prepURL.path],
-                    ["type": "text", "text": "<image_soft_token> SVG:"],
+                    ["type": "text", "text": resolvedPrompt],
                 ],
             ]
             guard let msgData = try? JSONSerialization.data(withJSONObject: msgDict),
@@ -387,7 +447,8 @@ final class BenchState: ObservableObject {
                 return
             }
 
-            let maxOut = max(512, ctxLen - 1200)
+            let reservedPromptTok: Int32 = resolvedSize <= 1024 ? 384 : 1200
+            let maxOut = max(512, ctxLen - reservedPromptTok)
             for iter in 1...repeats {
                 let keepGoing: Bool = autoreleasepool {
                     let thermBefore = ProcessInfo.processInfo.thermalState.rawValue
@@ -465,28 +526,47 @@ final class BenchState: ObservableObject {
                     }
 
                     let assistantText = self.extractAssistantText(fromJsonResponse: respText)
-                    let (xmlValid, svg) = self.extractAndValidateSvg(from: assistantText)
-                    if xmlValid, let validSvg = svg {
-                        let svgURL = self.docsDir().appendingPathComponent("out_\(selectedBackend)_iter\(iter).svg")
-                        do {
-                            try validSvg.write(to: svgURL, atomically: true, encoding: .utf8)
-                        } catch {
-                            self.log("RUN_ERROR write_svg iter=\(iter) path=\(svgURL.path) err=\(error.localizedDescription)")
-                            return false
-                        }
-                    }
-
                     let mAfter = self.memoryStats()
                     let thermAfter = ProcessInfo.processInfo.thermalState.rawValue
-                    self.log(
-                        "RUN_RESULT backend=\(selectedBackend) residency=\(residency) iter=\(iter)/\(repeats) " +
-                        "wall_s=\(String(format: "%.3f", genSec)) dec_ttft_s=\(String(format: "%.3f", ttft)) " +
-                        "pre=\(preTok)tok(\(String(format: "%.1f", preTps))t/s) " +
-                        "dec=\(decTok)tok(\(String(format: "%.2f", decTps))t/s) " +
-                        "xml_valid=\(xmlValid) has_svg=\(svg != nil) svg_chars=\(svg?.count ?? 0) resp_len=\(respText.count) " +
-                        "phys=\(String(format: "%.0f", mAfter.physMB))MiB avail=\(String(format: "%.0f", mAfter.availMB))MiB " +
-                        "thermal=\(thermBefore)->\(thermAfter)"
-                    )
+                    if resolvedTask == "ocr" {
+                        let txtURL = self.docsDir().appendingPathComponent("out_\(selectedBackend)_iter\(iter).txt")
+                        do {
+                            try assistantText.write(to: txtURL, atomically: true, encoding: .utf8)
+                        } catch {
+                            self.log("RUN_ERROR write_txt iter=\(iter) path=\(txtURL.path) err=\(error.localizedDescription)")
+                            return false
+                        }
+                        let hasGrounding = assistantText.contains("<|ref|>")
+                        self.log(
+                            "RUN_RESULT backend=\(selectedBackend) task=ocr img_size=\(resolvedSize) residency=\(residency) iter=\(iter)/\(repeats) " +
+                            "wall_s=\(String(format: "%.3f", genSec)) dec_ttft_s=\(String(format: "%.3f", ttft)) " +
+                            "pre=\(preTok)tok(\(String(format: "%.1f", preTps))t/s) " +
+                            "dec=\(decTok)tok(\(String(format: "%.2f", decTps))t/s) " +
+                            "text_chars=\(assistantText.count) has_grounding=\(hasGrounding) resp_len=\(respText.count) " +
+                            "phys=\(String(format: "%.0f", mAfter.physMB))MiB avail=\(String(format: "%.0f", mAfter.availMB))MiB " +
+                            "thermal=\(thermBefore)->\(thermAfter)"
+                        )
+                    } else {
+                        let (xmlValid, svg) = self.extractAndValidateSvg(from: assistantText)
+                        if xmlValid, let validSvg = svg {
+                            let svgURL = self.docsDir().appendingPathComponent("out_\(selectedBackend)_iter\(iter).svg")
+                            do {
+                                try validSvg.write(to: svgURL, atomically: true, encoding: .utf8)
+                            } catch {
+                                self.log("RUN_ERROR write_svg iter=\(iter) path=\(svgURL.path) err=\(error.localizedDescription)")
+                                return false
+                            }
+                        }
+                        self.log(
+                            "RUN_RESULT backend=\(selectedBackend) task=svg img_size=\(resolvedSize) residency=\(residency) iter=\(iter)/\(repeats) " +
+                            "wall_s=\(String(format: "%.3f", genSec)) dec_ttft_s=\(String(format: "%.3f", ttft)) " +
+                            "pre=\(preTok)tok(\(String(format: "%.1f", preTps))t/s) " +
+                            "dec=\(decTok)tok(\(String(format: "%.2f", decTps))t/s) " +
+                            "xml_valid=\(xmlValid) has_svg=\(svg != nil) svg_chars=\(svg?.count ?? 0) resp_len=\(respText.count) " +
+                            "phys=\(String(format: "%.0f", mAfter.physMB))MiB avail=\(String(format: "%.0f", mAfter.availMB))MiB " +
+                            "thermal=\(thermBefore)->\(thermAfter)"
+                        )
+                    }
                     return true
                 }
                 if !keepGoing { return }

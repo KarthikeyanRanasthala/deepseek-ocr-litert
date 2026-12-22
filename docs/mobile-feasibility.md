@@ -111,3 +111,17 @@ Enforced automatically in `tests/test_presets_and_buffers.py` across all 4 Miles
 | **MoE Expert Weights (`int4_b32`, `[896/1280, 64, 1, 1280/896]`)** | `35.00 MiB` weights + `8.75 MiB` FP32 scales | **`35.00 MiB` weights + `8.75 MiB` FP32 scales** | Already `<= 128 MiB` |
 
 *(Bonus desktop benefit verified on M4 Pro GPU in `artifacts/milestone7_mobile4k_macos_eval.json`: `m7-mobile-4k-int4_b32` also sets our fastest native macOS GPU decode speed at **`202.4–224.1 tok/s`** and lowest sampled `phys_footprint` at **`3.24–3.27 GiB`** because INT4-b32 `lm_head` halves vocabulary bandwidth on every decode step, with `5/5` valid XML SVGs.)*
+
+---
+
+## 6. Physical Mobile Validation — `deepseek-ai/DeepSeek-OCR-2` (`deepseek-ocr-2-mobile-4k-int4_b32.litertlm`, Milestone 8A)
+
+Validated the rebuilt adaptive-FP16 `deepseek-ocr-2-mobile-4k-int4_b32.litertlm` (`2.813 GB`, `<= 78.91 MiB` max static active tensor, SHA-256 `72a601cb...`, stripped prompt `267` prefill tokens) end-to-end on **physical iPhone 15** and **physical OnePlus Pad Lite** across 2 document fixtures (`ocr_invoice.png` and `ocr_benchmark_table.png`, `1024 × 1024`, `ctx=4096`). Raw JSON evidence: `artifacts/milestone8a_iphone15_ocr2_results.json`, `artifacts/milestone8a_oneplus_pad_lite_ocr2_results.json`.
+
+| Physical Device | Backend | Init | Full Page Wall | Prefill (`267` tok) | Decode | Memory | Delegate / Fallback | OCR Accuracy (Symmetric CER) |
+| :--- | :--- | ---: | ---: | ---: | ---: | :--- | :--- | :--- |
+| **iPhone 15** (`iPhone15,4`, 5.55 GiB, iOS 27.3) | **Native Metal GPU (`--no-residency`)** | `23.22 s` cold / **`0.83 s`** warm | `14.24 / 16.69 s` (`invoice`) · `16.37 s` (`table` i1*) | `77.8 / 236.8 tok/s` (`invoice`) · `85.6 tok/s` (`table` i1) | **`38.18 / 26.78 tok/s`** (`invoice`) · `27.41 / 20.73 tok/s` (`table`) | **`1,783–1,801 MiB`** `phys` (`2,295–2,313 MiB` free) | Native Metal GPU (**0 jetsam even on cold-cache first launch**, exit `0`) | **`0.0000`** (`table`, 2/2 byte-identical) · `0.0317` (`invoice`, 2/2 byte-identical) |
+| **OnePlus Pad Lite** (`OPD2481`, MT6789 Helio G100, 7.50 GiB, Android 16) | **CPU (6t, XNNPACK)** | `2.29 s` | `86.42 / 83.61 s` (`vis 39.87 / 37.54 s`) | `24.4 / 25.2 tok/s` | `9.56 / 9.61 tok/s` | `VmHWM 4,607 MiB` | XNNPACK CPU (`thermal 0->0`) | `0.0317` (`invoice`, 2/2 byte-identical) |
+| **OnePlus Pad Lite** (`OPD2481`, **ARM Mali-G57 MC2**) | **Mali-G57 GPU (`OpenCL`)** | `59.02 s` cold / **`8.43 s`** warm | `71.92 / 75.75 s` (`invoice`, `vis 32.30 / 31.64 s`) · `74.27 s` (`table`) | **`40.5–41.4 tok/s`** (`1.65×` CPU) | **`10.16 / 9.05 tok/s`** (`invoice`) · `8.67 tok/s` (`table`) | **`VmHWM 1,680–1,706 MiB`** (`2.7×` lower host RSS) | **0 fallbacks (`thermal 0->0`)**: `711/711` prefill, `684/684` decode, **`3,577/3,577` `DeepEncoderV2`** → 1 `LITERT_CL` partition each | **`0.0000`** (`table`, 1/1) · `0.0317` (`invoice`, 2/2 byte-identical) |
+
+*\*On iPhone 15, `table` iter 2 ran immediately as the 4th consecutive GPU run under `thermal=2` / screen auto-lock throttling (`189.46 s` wall, `20.73 tok/s` decode, `thermal 2->0`), still completing with exit code `0` and byte-identical `CER = 0.0000`. Note: iPhone 15 Metal GPU needs ~4.6 GiB free flash storage before first cold launch to accommodate the `2.62 GiB` model plus the `~1.7 GiB` serialized Metal weight cache; `examples/ios/` provides `--clean-storage` and `--reset-cache` to reclaim stale model caches cleanly. Note: **iQOO Z10R** has not yet been tested on `DeepSeek-OCR-2` and is not claimed here.*

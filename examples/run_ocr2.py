@@ -20,15 +20,16 @@ import time
 from pathlib import Path
 
 import litert_lm as lm
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 
+# Stripped prompt suffixes matching upstream `modeling_deepseekocr2.py:251-252` (`.strip()`).
 OCR_PROMPT_MODES: dict[str, str] = {
-    "markdown": "\n<|grounding|>Convert the document to markdown. ",
-    "ocr": "\n<|grounding|>OCR this image. ",
-    "free": "\nFree OCR. ",
-    "figure": "\nParse the figure. ",
-    "layout": "\n<|grounding|>Given the layout of the image. ",
+    "markdown": "\n<|grounding|>Convert the document to markdown.",
+    "ocr": "\n<|grounding|>OCR this image.",
+    "free": "\nFree OCR.",
+    "figure": "\nParse the figure.",
+    "layout": "\n<|grounding|>Given the layout of the image.",
 }
 
 
@@ -43,26 +44,35 @@ def detect_model_max_num_tokens(model_path: Path, default: int = 8192) -> int:
     return default
 
 
-def prepare_canvas_1024(image_path: Path, out_png: Path, image_size: int = 1024) -> Path:
-    """Reproduces DeepSeek-OCR-2 Base global-view preprocessing:
-    EXIF auto-orientation -> alpha composited on white -> bicubic pad with (127, 127, 127).
+def prepare_canvas(image_path: Path, out_png: Path, image_size: int = 1024) -> Path:
+    """Prepares a square RGB input canvas for DeepSeek-OCR-2 global-view inference.
+
+    EXIF auto-orientation -> alpha composited on white -> bicubic letterbox pad with
+    neutral gray `(127, 127, 127)` for 1024x1024 global-view bundles (or direct bicubic
+    square resize for non-crop 768x768 bundles, matching upstream `modeling_deepseekocr2.py`).
     """
-    with Image.open(image_path) as raw_img:
-        img = ImageOps.exif_transpose(raw_img)
-        if img.mode in ("RGBA", "LA", "PA") or "transparency" in img.info:
-            rgba = img.convert("RGBA")
-            bg = Image.new("RGB", rgba.size, (255, 255, 255))
-            bg.paste(rgba, mask=rgba.getchannel("A"))
-            img = bg
-        else:
-            img = img.convert("RGB")
-        padded = ImageOps.pad(
-            img,
-            (image_size, image_size),
-            method=Image.Resampling.BICUBIC,
-            color=(127, 127, 127),
-        )
-        padded.save(out_png)
+    try:
+        with Image.open(image_path) as raw_img:
+            img = ImageOps.exif_transpose(raw_img)
+            if img.mode in ("RGBA", "LA", "PA") or "transparency" in img.info:
+                rgba = img.convert("RGBA")
+                bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                bg.paste(rgba, mask=rgba.getchannel("A"))
+                img = bg
+            else:
+                img = img.convert("RGB")
+            if image_size == 768:
+                canvas = img.resize((image_size, image_size), resample=Image.Resampling.BICUBIC)
+            else:
+                canvas = ImageOps.pad(
+                    img,
+                    (image_size, image_size),
+                    method=Image.Resampling.BICUBIC,
+                    color=(127, 127, 127),
+                )
+            canvas.save(out_png)
+    except (OSError, UnidentifiedImageError) as exc:
+        raise ValueError(f"Failed to read input image {image_path}: {exc}") from exc
     return out_png
 
 
@@ -80,12 +90,18 @@ def main() -> int:
         "--prompt",
         type=str,
         default=None,
-        help="Custom prompt suffix after <image_soft_token> (e.g. '\\nFree OCR. ').",
+        help="Custom prompt suffix after <image_soft_token> (for preset prompts, prefer --mode free|markdown|ocr|figure|layout).",
     )
     parser.add_argument("--out", type=Path, default=None, help="Optional file path to save extracted text/markdown.")
     parser.add_argument("--backend", choices=("gpu", "cpu"), default="gpu", help="Execution backend (default: gpu).")
     parser.add_argument("--threads", type=int, default=8, help="CPU thread count when --backend=cpu.")
-    parser.add_argument("--image-size", type=int, choices=(1024, 768), default=1024)
+    parser.add_argument(
+        "--image-size",
+        type=int,
+        choices=(1024, 768),
+        default=1024,
+        help="Preprocess canvas size matching the bundle's exported vision resolution (1024 for released bundles).",
+    )
     parser.add_argument("--max-num-tokens", type=int, default=None)
     parser.add_argument("--max-output-tokens", type=int, default=None)
     parser.add_argument("--cache-dir", type=Path, default=Path(".litertlm_cache"))
@@ -96,6 +112,11 @@ def main() -> int:
         parser.error(f"Model not found: {args.model}")
     if not args.image.is_file():
         parser.error(f"Image not found: {args.image}")
+    if args.image_size == 768 and "768" not in args.model.name:
+        print(
+            "Warning: --image-size 768 uses direct square resize for 768px bundles; released 1024px bundles expect --image-size 1024.",
+            file=sys.stderr,
+        )
 
     max_num_tokens = (
         args.max_num_tokens
@@ -107,7 +128,7 @@ def main() -> int:
         if args.max_output_tokens is not None
         else max(512, max_num_tokens - 384)
     )
-    prompt_suffix = args.prompt if args.prompt is not None else OCR_PROMPT_MODES[args.mode]
+    prompt_suffix = args.prompt.rstrip() if args.prompt is not None else OCR_PROMPT_MODES[args.mode]
     full_prompt = (
         prompt_suffix
         if "<image_soft_token>" in prompt_suffix
@@ -118,7 +139,11 @@ def main() -> int:
     args.cache_dir.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(prefix="deepseek_ocr2_") as td:
-        prep_png = prepare_canvas_1024(args.image, Path(td) / "canvas.png", image_size=args.image_size)
+        try:
+            prep_png = prepare_canvas(args.image, Path(td) / "canvas.png", image_size=args.image_size)
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
         t0 = time.perf_counter()
         with lm.Engine(
             str(args.model),

@@ -62,8 +62,10 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "UnlimitedSvgBench"
-        private const val IMAGE_SIZE = 2048
-        private const val PROMPT = "<image_soft_token> SVG:"
+        private const val DEFAULT_SVG_IMAGE_SIZE = 2048
+        private const val DEFAULT_OCR2_IMAGE_SIZE = 1024
+        private const val DEFAULT_SVG_PROMPT = "<image_soft_token> SVG:"
+        private const val DEFAULT_OCR2_PROMPT = "<image_soft_token>\n<|grounding|>Convert the document to markdown."
         private val SUPPORTED_BACKENDS = listOf("cpu", "gpu", "npu")
     }
 
@@ -133,23 +135,39 @@ class MainActivity : AppCompatActivity() {
         }
         val threads = intent.getIntExtra("threads", 6).coerceAtLeast(1)
         val maxNumTokens = intent.getIntExtra("max_num_tokens", 4096).coerceAtLeast(512)
+        val modelFileNameLower = File(defaultModel).name.lowercase()
+        val isOcr2 = modelFileNameLower.contains("ocr-2") || modelFileNameLower.contains("ocr2")
+        val reqTask = (intent.getStringExtra("task") ?: "").trim().lowercase()
+            .ifEmpty { if (isOcr2) "ocr" else "svg" }
+        val reqImageSize = intent.getIntExtra("image_size", 0).let { sz ->
+            if (sz > 0) sz.coerceAtLeast(224) else if (isOcr2) DEFAULT_OCR2_IMAGE_SIZE else DEFAULT_SVG_IMAGE_SIZE
+        }
+        val reqPrompt = intent.getStringExtra("prompt")
+            ?: if (reqTask == "ocr") DEFAULT_OCR2_PROMPT else DEFAULT_SVG_PROMPT
+        val reservedPromptTok = if (reqImageSize <= 1024) 384 else 1200
         val maxOutTokens = intent.getIntExtra(
             "max_output_tokens",
-            (maxNumTokens - 1200).coerceAtLeast(512)
+            (maxNumTokens - reservedPromptTok).coerceAtLeast(512)
         ).coerceAtLeast(1)
         val repeat = intent.getIntExtra("repeat", 1).coerceAtLeast(1)
         val autorun = intent.getBooleanExtra("autorun", false)
 
         appendLog(collectDeviceSummary())
-        appendLog("Model: $defaultModel\nImage: $defaultImage\n")
+        appendLog("Model: $defaultModel\nImage: $defaultImage\nTask: $reqTask | ImageSize: $reqImageSize\n")
 
         runButton.setOnClickListener {
             val be = backendSpinner.selectedItem.toString()
-            launchRun(defaultModel, defaultImage, be, threads, maxNumTokens, maxOutTokens, repeat)
+            launchRun(
+                defaultModel, defaultImage, be, threads, maxNumTokens, maxOutTokens, repeat,
+                reqTask, reqImageSize, reqPrompt
+            )
         }
 
         if (autorun && savedInstanceState == null) {
-            launchRun(defaultModel, defaultImage, reqBackend, threads, maxNumTokens, maxOutTokens, repeat)
+            launchRun(
+                defaultModel, defaultImage, reqBackend, threads, maxNumTokens, maxOutTokens, repeat,
+                reqTask, reqImageSize, reqPrompt
+            )
         }
     }
 
@@ -203,11 +221,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Unlimited-SVG 2048x2048 preprocessing: EXIF orientation normalization -> high-quality aspect
-     * resize onto integer pixel bounds -> alpha composited on white -> neutral gray (127,127,127)
-     * letterbox pad.
+     * DeepSeek-OCR / Unlimited-SVG square preprocessing (2048x2048 or 1024x1024): EXIF orientation
+     * normalization -> high-quality aspect resize onto integer pixel bounds -> alpha composited on
+     * white -> neutral gray (127,127,127) letterbox pad.
      */
-    private fun preprocess2048(srcPath: String, dstFile: File): File {
+    private fun preprocessImage(srcPath: String, dstFile: File, canvasSize: Int): File {
         val raw = BitmapFactory.decodeFile(srcPath)
             ?: error("Failed to decode input image: $srcPath")
         var oriented: Bitmap? = null
@@ -247,11 +265,11 @@ class MainActivity : AppCompatActivity() {
             }
             src.setHasMipMap(true)
 
-            val scale = min(IMAGE_SIZE.toFloat() / src.width, IMAGE_SIZE.toFloat() / src.height)
-            val drawW = (src.width * scale).roundToInt().coerceIn(1, IMAGE_SIZE)
-            val drawH = (src.height * scale).roundToInt().coerceIn(1, IMAGE_SIZE)
-            val left = (IMAGE_SIZE - drawW) / 2
-            val top = (IMAGE_SIZE - drawH) / 2
+            val scale = min(canvasSize.toFloat() / src.width, canvasSize.toFloat() / src.height)
+            val drawW = (src.width * scale).roundToInt().coerceIn(1, canvasSize)
+            val drawH = (src.height * scale).roundToInt().coerceIn(1, canvasSize)
+            val left = (canvasSize - drawW) / 2
+            val top = (canvasSize - drawH) / 2
             val dstRect = Rect(left, top, left + drawW, top + drawH)
 
             val drawBitmap = if (src.width != drawW || src.height != drawH) {
@@ -263,7 +281,7 @@ class MainActivity : AppCompatActivity() {
                 src
             }
 
-            out = Bitmap.createBitmap(IMAGE_SIZE, IMAGE_SIZE, Bitmap.Config.ARGB_8888)
+            out = Bitmap.createBitmap(canvasSize, canvasSize, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(out)
             canvas.drawColor(Color.rgb(127, 127, 127))
             val whitePaint = Paint().apply { color = Color.WHITE }
@@ -314,9 +332,13 @@ class MainActivity : AppCompatActivity() {
         maxNumTokens: Int,
         maxOutTokens: Int,
         repeat: Int,
+        taskMode: String,
+        imageSize: Int,
+        promptText: String,
     ) {
         if (activeJob?.isActive == true) return
         val normalizedBackend = backendName.trim().lowercase()
+        val normalizedTask = taskMode.trim().lowercase()
         val safeLogTag = normalizedBackend.replace(Regex("[^a-z0-9_-]"), "_").ifEmpty { "unknown" }
         val safeRepeat = repeat.coerceAtLeast(1)
 
@@ -327,6 +349,9 @@ class MainActivity : AppCompatActivity() {
         activeJob = scope.launch {
             try {
                 withContext(engineDispatcher) {
+                    require(normalizedTask == "svg" || normalizedTask == "ocr") {
+                        "Unsupported task '$taskMode' (expected svg or ocr)"
+                    }
                     val backend: Backend = when (normalizedBackend) {
                         "cpu" -> Backend.CPU(threadCount = threads)
                         "gpu" -> Backend.GPU()
@@ -341,8 +366,14 @@ class MainActivity : AppCompatActivity() {
                     val imageFile = File(imagePath)
                     require(imageFile.exists()) { "Image file not found: $imagePath" }
 
-                    val prepFile = preprocess2048(imageFile.absolutePath, File(cacheDir, "prepared_2048.png"))
-                    val litertCache = File(cacheDir, "litert_cache_$normalizedBackend").apply { mkdirs() }
+                    val modelSlug = modelFile.nameWithoutExtension
+                        .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    val prepFile = preprocessImage(
+                        imageFile.absolutePath,
+                        File(cacheDir, "prepared_${imageSize}.png"),
+                        imageSize
+                    )
+                    val litertCache = File(cacheDir, "litert_cache_${normalizedBackend}_${modelSlug}").apply { mkdirs() }
 
                     ExperimentalFlags.enableBenchmark = true
 
@@ -356,7 +387,7 @@ class MainActivity : AppCompatActivity() {
                         cacheDir = litertCache.absolutePath,
                     )
 
-                    appendLog("--- Initializing Engine (backend=$normalizedBackend, ctx=$maxNumTokens) ---")
+                    appendLog("--- Initializing Engine (backend=$normalizedBackend, task=$normalizedTask, img_size=$imageSize, ctx=$maxNumTokens) ---")
                     val tInit0 = SystemClock.elapsedRealtime()
                     // Official LiteRT-LM Android mandate: never close() an Engine whose initialize() threw.
                     val engine = Engine(cfg)
@@ -364,7 +395,7 @@ class MainActivity : AppCompatActivity() {
                     try {
                         val initSec = (SystemClock.elapsedRealtime() - tInit0) / 1000.0
                         val (rssInit, hwmInit) = readProcVmMb()
-                        appendLog("ENGINE_INIT backend=$normalizedBackend init_s=${"%.3f".format(initSec)} VmRSS=${rssInit}MiB VmHWM=${hwmInit}MiB")
+                        appendLog("ENGINE_INIT backend=$normalizedBackend task=$normalizedTask img_size=$imageSize init_s=${"%.3f".format(initSec)} VmRSS=${rssInit}MiB VmHWM=${hwmInit}MiB")
 
                         for (iter in 1..safeRepeat) {
                             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -376,7 +407,7 @@ class MainActivity : AppCompatActivity() {
                                 val msg = Message.user(
                                     Contents.of(
                                         Content.ImageFile(prepFile.absolutePath),
-                                        Content.Text(PROMPT),
+                                        Content.Text(promptText),
                                     )
                                 )
                                 val sb = StringBuilder()
@@ -411,28 +442,44 @@ class MainActivity : AppCompatActivity() {
                                 val thermAfter = if (Build.VERSION.SDK_INT >= 29) pm.currentThermalStatus else -1
 
                                 val raw = sb.toString()
-                                val (validXml, svg) = isValidSvgXml(raw)
-                                val outSvg = File(filesDir, "out_${normalizedBackend}_iter${iter}.svg")
-                                val outRaw = File(filesDir, "out_${normalizedBackend}_iter${iter}.raw.txt")
-                                val savedPath = if (validXml && svg != null) {
-                                    outSvg.writeText(svg)
-                                    outSvg.absolutePath
+                                if (normalizedTask == "ocr") {
+                                    val outTxt = File(filesDir, "out_${normalizedBackend}_iter${iter}.txt")
+                                    outTxt.writeText(raw)
+                                    val hasGrounding = raw.contains("<|ref|>")
+                                    appendLog(
+                                        "RUN_RESULT backend=$normalizedBackend task=ocr img_size=$imageSize iter=$iter/$safeRepeat " +
+                                        "wall_ttft_s=${"%.3f".format(wallTtft)} dec_ttft_s=${"%.3f".format(decTtft)} " +
+                                        "vis_s=${"%.3f".format(visSec)} wall_total_s=${"%.3f".format(wallTotal)} " +
+                                        "pre=${preTok}tok(${"%.1f".format(preTps)}t/s) " +
+                                        "dec=${decTok}tok(${"%.2f".format(decTps)}t/s) approx_tps=${"%.2f".format(approxTps)} " +
+                                        "text_chars=${raw.length} has_grounding=$hasGrounding " +
+                                        "VmRSS=${rss}MiB VmHWM=${hwm}MiB thermal=${thermBefore}->${thermAfter} " +
+                                        "saved=${outTxt.absolutePath}"
+                                    )
                                 } else {
-                                    if (outSvg.exists()) outSvg.delete()
-                                    outRaw.writeText(raw)
-                                    outRaw.absolutePath
-                                }
+                                    val (validXml, svg) = isValidSvgXml(raw)
+                                    val outSvg = File(filesDir, "out_${normalizedBackend}_iter${iter}.svg")
+                                    val outRaw = File(filesDir, "out_${normalizedBackend}_iter${iter}.raw.txt")
+                                    val savedPath = if (validXml && svg != null) {
+                                        outSvg.writeText(svg)
+                                        outSvg.absolutePath
+                                    } else {
+                                        if (outSvg.exists()) outSvg.delete()
+                                        outRaw.writeText(raw)
+                                        outRaw.absolutePath
+                                    }
 
-                                appendLog(
-                                    "RUN_RESULT backend=$normalizedBackend iter=$iter/$safeRepeat " +
-                                    "wall_ttft_s=${"%.3f".format(wallTtft)} dec_ttft_s=${"%.3f".format(decTtft)} " +
-                                    "vis_s=${"%.3f".format(visSec)} wall_total_s=${"%.3f".format(wallTotal)} " +
-                                    "pre=${preTok}tok(${"%.1f".format(preTps)}t/s) " +
-                                    "dec=${decTok}tok(${"%.2f".format(decTps)}t/s) approx_tps=${"%.2f".format(approxTps)} " +
-                                    "xml_valid=$validXml svg_chars=${if (validXml) (svg?.length ?: 0) else 0} " +
-                                    "VmRSS=${rss}MiB VmHWM=${hwm}MiB thermal=${thermBefore}->${thermAfter} " +
-                                    "saved=$savedPath"
-                                )
+                                    appendLog(
+                                        "RUN_RESULT backend=$normalizedBackend task=svg img_size=$imageSize iter=$iter/$safeRepeat " +
+                                        "wall_ttft_s=${"%.3f".format(wallTtft)} dec_ttft_s=${"%.3f".format(decTtft)} " +
+                                        "vis_s=${"%.3f".format(visSec)} wall_total_s=${"%.3f".format(wallTotal)} " +
+                                        "pre=${preTok}tok(${"%.1f".format(preTps)}t/s) " +
+                                        "dec=${decTok}tok(${"%.2f".format(decTps)}t/s) approx_tps=${"%.2f".format(approxTps)} " +
+                                        "xml_valid=$validXml svg_chars=${if (validXml) (svg?.length ?: 0) else 0} " +
+                                        "VmRSS=${rss}MiB VmHWM=${hwm}MiB thermal=${thermBefore}->${thermAfter} " +
+                                        "saved=$savedPath"
+                                    )
+                                }
                             } finally {
                                 conv.close()
                             }

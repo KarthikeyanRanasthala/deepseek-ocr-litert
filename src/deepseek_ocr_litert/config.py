@@ -140,7 +140,7 @@ MODEL_PROFILES: dict[str, DeepSeekOCRFamilyProfile] = {
         has_image_newline=False,
         sam_out_channels=896,
         projector_in_dim=896,
-        default_prompt="<image>\n<|grounding|>Convert the document to markdown. ",
+        default_prompt="<image>\n<|grounding|>Convert the document to markdown.",
     ),
     "deepseek_ocr_v1": DeepSeekOCRFamilyProfile(
         name="deepseek_ocr_v1",
@@ -155,7 +155,7 @@ MODEL_PROFILES: dict[str, DeepSeekOCRFamilyProfile] = {
         has_image_newline=True,
         sam_out_channels=1024,
         projector_in_dim=2048,
-        default_prompt="<image>\n<|grounding|>Convert the document to markdown. ",
+        default_prompt="<image>\n<|grounding|>Convert the document to markdown.",
     ),
 }
 

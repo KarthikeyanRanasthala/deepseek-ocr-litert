@@ -70,7 +70,9 @@ from deepseek_ocr_litert.vision_export import (
     write_deepseek_ocr_llm_metadata,
 )
 
-EXPORTER_CACHE_VER = "ocr2_v1"
+EXPORTER_CACHE_VER = "ocr2_v2"
+DEFAULT_SOURCE_DATE_EPOCH = 1797897600  # 2026-12-22T00:00:00Z (deterministic reproducible zip/container epoch)
+NATIVE_MAX_POSITION_EMBEDDINGS = 8192
 
 OCR2_BUILD_PRESETS: dict[str, dict[str, object]] = {
     "desktop": {
@@ -117,6 +119,7 @@ def resolve_ocr2_preset_options(
     weights_layout: str | None = None,
     vocab_quant: str | None = None,
     enforce_max_buffer_128mib: bool = False,
+    allow_context_extrapolation: bool = False,
 ) -> dict[str, Any]:
     """Resolves and validates DeepSeek-OCR-2 build options and 128 MiB / 2 GiB invariants."""
     if preset is not None and preset not in OCR2_BUILD_PRESETS:
@@ -143,6 +146,19 @@ def resolve_ocr2_preset_options(
     r_vision_chunk_h = int(vision_chunk_h) if vision_chunk_h is not None else default_ch
     r_vision_pv_tiles = int(vision_pv_tiles) if vision_pv_tiles is not None else default_pvt
 
+    if r_prefill_len <= 0:
+        raise ValueError(f"--prefill-len must be > 0; got {r_prefill_len}")
+    if r_max_seq_len <= 0:
+        raise ValueError(f"--max-seq-len must be > 0; got {r_max_seq_len}")
+    if r_max_seq_len > NATIVE_MAX_POSITION_EMBEDDINGS and not allow_context_extrapolation:
+        raise ValueError(
+            f"--max-seq-len ({r_max_seq_len}) exceeds DeepSeek-OCR-2 native max_position_embeddings "
+            f"({NATIVE_MAX_POSITION_EMBEDDINGS}). Pass --allow-context-extrapolation for experimental runs."
+        )
+    if r_vision_chunk_h <= 0:
+        raise ValueError(f"--vision-chunk-h must be > 0; got {r_vision_chunk_h}")
+    if r_vision_pv_tiles <= 0:
+        raise ValueError(f"--vision-pv-tiles must be > 0; got {r_vision_pv_tiles}")
     if vcfg.sam_grid % r_vision_chunk_h != 0:
         raise ValueError(
             f"--vision-chunk-h ({r_vision_chunk_h}) must divide SAM grid ({vcfg.sam_grid}) for image_size={image_size}."
@@ -222,8 +238,12 @@ def build_standalone_deepseek_ocr2(
     weights_layout: str | None = None,
     vocab_quant: str | None = None,
     enforce_max_buffer_128mib: bool = False,
+    allow_context_extrapolation: bool = False,
+    sam_var_scale: float = 1.0,
+    qwen2_adaptive_fp16: bool = True,
+    qwen2_var_scale: float | None = None,
     reuse_vision_dir: Path | None = None,
-    source_date_epoch: int | None = None,
+    source_date_epoch: int | None = DEFAULT_SOURCE_DATE_EPOCH,
 ) -> dict[str, Any]:
     resolved = resolve_ocr2_preset_options(
         preset=preset,
@@ -238,6 +258,7 @@ def build_standalone_deepseek_ocr2(
         weights_layout=weights_layout,
         vocab_quant=vocab_quant,
         enforce_max_buffer_128mib=enforce_max_buffer_128mib,
+        allow_context_extrapolation=allow_context_extrapolation,
     )
     image_size = int(resolved["image_size"])
     moe_quant = str(resolved["moe_quant"])
@@ -271,11 +292,16 @@ def build_standalone_deepseek_ocr2(
     with tempfile.TemporaryDirectory(prefix=f"ocr2_{moe_quant}_{max_seq_len}_") as td:
         work = Path(td)
 
+        lt_ver = getattr(litert_torch, "__version__", "unknown").replace("/", "_")
+        q2_norm_tag = "adaptfp16" if (qwen2_adaptive_fp16 and qwen2_var_scale is None) else f"vs{qwen2_var_scale}"
         cache_ns: Path | None = None
         if reuse_vision_dir is not None:
-            cache_ns = reuse_vision_dir / f"{ckpt_fp[:16]}_{EXPORTER_CACHE_VER}"
+            cache_ns = reuse_vision_dir / f"{ckpt_fp[:16]}_{EXPORTER_CACHE_VER}_lt{lt_ver}"
             cache_ns.mkdir(parents=True, exist_ok=True)
-        v_key = f"visv2_{image_size}_{vision_weight_precision}_ch{vision_chunk_h}_t{vision_pv_tiles}_dfs{int(vision_dfs_schedule)}"
+        v_key = (
+            f"visv2_{image_size}_{vision_weight_precision}_ch{vision_chunk_h}_t{vision_pv_tiles}"
+            f"_dfs{int(vision_dfs_schedule)}_svs{sam_var_scale}_q2{q2_norm_tag}"
+        )
         vis_enc_path = (cache_ns / f"{v_key}.tflite") if cache_ns else (work / "vision_encoder.tflite")
         vis_adp_path = (
             (cache_ns / f"vision_adapter_v2_q{vcfg.num_queries}.tflite")
@@ -308,6 +334,9 @@ def build_standalone_deepseek_ocr2(
                 image_size=image_size,
                 global_chunk_h=vision_chunk_h,
                 pv_tiles=vision_pv_tiles,
+                sam_var_scale=sam_var_scale,
+                qwen2_adaptive_fp16=qwen2_adaptive_fp16,
+                qwen2_var_scale=qwen2_var_scale,
                 weight_precision=vision_weight_precision,
                 compress_pos_embed=(vision_weight_precision == "fp16"),
                 dfs_schedule=vision_dfs_schedule,
@@ -485,10 +514,10 @@ def build_standalone_deepseek_ocr2(
 
         print(f"[6/6] Packing standalone DeepSeek-OCR-2 .litertlm -> {output_litertlm}...", flush=True)
         det_seed = (
-            f"deepseek-ocr-2:standalone:{ckpt_fp}:{EXPORTER_CACHE_VER}:{preset or 'custom'}:"
+            f"deepseek-ocr-2:standalone:{ckpt_fp}:{EXPORTER_CACHE_VER}:{lt_ver}:{preset or 'custom'}:"
             f"{image_size}:{moe_quant}:{vocab_quant}:{weights_layout}:{max_seq_len}:{prefill_len}:"
             f"{vision_weight_precision}:{vision_act_dtype}:{vision_chunk_h}:{vision_pv_tiles}:"
-            f"{vision_dfs_schedule}:{use_gpu_sdpa_composites}:"
+            f"{sam_var_scale}:{q2_norm_tag}:{vision_dfs_schedule}:{use_gpu_sdpa_composites}:"
             f"{_sha256_file(tok_path)}:{_sha256_file(meta_pb)}:"
             f"{_sha256_file(ext_model_path)}:{_sha256_file(emb_model_path)}:"
             f"{_sha256_file(vis_enc_path)}:{_sha256_file(vis_adp_path)}"
@@ -550,6 +579,10 @@ def build_standalone_deepseek_ocr2(
             "sha256": _sha256_file(output_litertlm),
             "checkpoint_fingerprint": ckpt_fp,
             "exporter_cache_version": EXPORTER_CACHE_VER,
+            "litert_torch_version": lt_ver,
+            "source_date_epoch": source_date_epoch,
+            "qwen2_rmsnorm_mode": q2_norm_tag,
+            "sam_var_scale": sam_var_scale,
             "preset": preset or "custom",
             "image_size": image_size,
             "vision_tokens": vcfg.num_vision_tokens,
@@ -598,6 +631,7 @@ def main() -> int:
     parser.add_argument("--weights-layout", choices=WEIGHTS_LAYOUT_CHOICES, default=None)
     parser.add_argument("--vocab-quant", choices=VOCAB_QUANT_CHOICES, default=None)
     parser.add_argument("--max-buffer-128mib", action="store_true")
+    parser.add_argument("--allow-context-extrapolation", action="store_true")
     parser.add_argument("--vision-weights", choices=("fp16", "fp32"), default="fp16")
     parser.add_argument("--vision-act-dtype", choices=("fp16", "fp32"), default="fp16")
     parser.add_argument("--vision-chunk-h", type=int, default=None)
@@ -605,7 +639,12 @@ def main() -> int:
     parser.add_argument("--no-dfs-schedule", action="store_true")
     parser.add_argument("--reuse-vision-dir", type=Path, default=Path("artifacts/ocr2_vision_cache"))
     parser.add_argument("--no-vision-cache", action="store_true")
-    parser.add_argument("--source-date-epoch", type=int, default=None)
+    parser.add_argument(
+        "--source-date-epoch",
+        type=int,
+        default=DEFAULT_SOURCE_DATE_EPOCH,
+        help=f"Deterministic packaging epoch (default: {DEFAULT_SOURCE_DATE_EPOCH}).",
+    )
     parser.add_argument("--out", "--output", dest="out", type=Path, required=True)
     args = parser.parse_args()
 
@@ -622,6 +661,7 @@ def main() -> int:
         weights_layout=args.weights_layout,
         vocab_quant=args.vocab_quant,
         enforce_max_buffer_128mib=args.max_buffer_128mib,
+        allow_context_extrapolation=args.allow_context_extrapolation,
     )
     summary = build_standalone_deepseek_ocr2(
         args.checkpoint,
@@ -639,6 +679,7 @@ def main() -> int:
         weights_layout=resolved["weights_layout"],
         vocab_quant=resolved["vocab_quant"],
         enforce_max_buffer_128mib=resolved["enforce_max_buffer_128mib"],
+        allow_context_extrapolation=args.allow_context_extrapolation,
         reuse_vision_dir=None if args.no_vision_cache else args.reuse_vision_dir,
         source_date_epoch=args.source_date_epoch,
     )

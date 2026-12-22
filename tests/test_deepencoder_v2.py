@@ -22,11 +22,13 @@ from deepseek_ocr_litert.vision_encoder_v2 import (
     DeepEncoderV2VisionAdapter,
     Qwen2Decoder2EncoderExport,
     Qwen2VisualAttention,
+    Qwen2VisualRMSNorm,
     build_causal_flow_mask,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from benchmark_deepseek_ocr2 import compute_ocr_metrics, normalize_ocr_text  # noqa: E402
 from build_deepseek_ocr2 import resolve_ocr2_preset_options  # noqa: E402
 
 
@@ -173,6 +175,164 @@ def test_ocr2_preset_resolver_and_128mib_guards():
         resolve_ocr2_preset_options(preset="mobile", vocab_quant="int8_ch")
     with pytest.raises(ValueError, match="2 GiB"):
         resolve_ocr2_preset_options(preset="browser", moe_quant="int8_ch")
+    with pytest.raises(ValueError, match="prefill-len"):
+        resolve_ocr2_preset_options(preset="desktop", prefill_len=0)
+    with pytest.raises(ValueError, match="vision-chunk-h"):
+        resolve_ocr2_preset_options(preset="desktop", vision_chunk_h=0)
+    with pytest.raises(ValueError, match="vision-chunk-h"):
+        resolve_ocr2_preset_options(preset="desktop", vision_chunk_h=-4)
+    with pytest.raises(ValueError, match="vision-pv-tiles"):
+        resolve_ocr2_preset_options(preset="desktop", vision_pv_tiles=-1)
+    with pytest.raises(ValueError, match="max_position_embeddings"):
+        resolve_ocr2_preset_options(preset="desktop", max_seq_len=16384)
+    ext = resolve_ocr2_preset_options(
+        preset="desktop", max_seq_len=16384, allow_context_extrapolation=True
+    )
+    assert ext["max_seq_len"] == 16384
+
+
+def test_qwen2_encoder_checkpoint_free_reference_parity():
+    """Checkpoint-free oracle test catching RoPE theta, query slice, causal mask, and RMSNorm regressions."""
+    torch.manual_seed(42)
+    cfg = DeepEncoderV2Config(
+        image_size=768,
+        qwen2_num_layers=2,
+        qwen2_hidden_size=128,
+        qwen2_num_attention_heads=4,
+        qwen2_num_key_value_heads=2,
+        qwen2_intermediate_size=256,
+        qwen2_rope_theta=1_000_000.0,
+        qwen2_rms_norm_eps=1e-6,
+    )
+    enc = Qwen2Decoder2EncoderExport(cfg).eval()
+    enc.query_tokens.copy_(torch.randn_like(enc.query_tokens))
+    sam_flat = torch.randn(1, cfg.num_queries, cfg.qwen2_hidden_size)
+
+    with torch.no_grad():
+        got = enc(sam_flat)
+
+        # Independent reference matching Qwen2Decoder2Encoder math
+        n = cfg.num_queries
+        s = 2 * n
+        h_dim = cfg.qwen2_hidden_size // cfg.qwen2_num_attention_heads
+        inv_freq = 1.0 / (cfg.qwen2_rope_theta ** (torch.arange(0, h_dim, 2, dtype=torch.float32) / h_dim))
+        freqs = torch.outer(torch.arange(s, dtype=torch.float32), inv_freq)
+        cos_f = torch.cat([freqs.cos(), freqs.cos()], dim=-1)[None, None, :, :]
+        sin_f = torch.cat([freqs.sin(), freqs.sin()], dim=-1)[None, None, :, :]
+        mask_4d = torch.full((1, 1, s, s), -1e9)
+        mask_4d[:, :, :n, :n] = 0.0
+        mask_4d[:, :, n:, :n] = 0.0
+        mask_4d[:, :, n:, n:] = torch.where(
+            torch.tril(torch.ones((n, n), dtype=torch.bool)), 0.0, -1e9
+        )
+
+        def _rms(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
+            return x * torch.rsqrt(x.pow(2).mean(dim=-1, keepdim=True) + cfg.qwen2_rms_norm_eps) * w
+
+        def _rot(t: torch.Tensor) -> torch.Tensor:
+            half = t.shape[-1] // 2
+            return torch.cat([-t[..., half:], t[..., :half]], dim=-1)
+
+        h = torch.cat([sam_flat[0], enc.query_tokens], dim=0)
+        for layer in enc.layers:
+            hn = _rms(h, layer.input_layernorm.weight)
+            q = layer.self_attn.q_proj(hn).reshape(1, s, 4, h_dim).transpose(1, 2)
+            k = layer.self_attn.k_proj(hn).reshape(1, s, 2, h_dim).transpose(1, 2)
+            v = layer.self_attn.v_proj(hn).reshape(1, s, 2, h_dim).transpose(1, 2)
+            q = q * cos_f + _rot(q) * sin_f
+            k = k * cos_f + _rot(k) * sin_f
+            a = F.scaled_dot_product_attention(
+                q, k.repeat_interleave(2, dim=1), v.repeat_interleave(2, dim=1), attn_mask=mask_4d
+            )
+            h = h + layer.self_attn.o_proj(a.transpose(1, 2).reshape(s, cfg.qwen2_hidden_size))
+            hn2 = _rms(h, layer.post_attention_layernorm.weight)
+            h = h + layer.mlp.down_proj(F.silu(layer.mlp.gate_proj(hn2)) * layer.mlp.up_proj(hn2))
+        ref = _rms(h, enc.norm.weight)[n:, :].unsqueeze(0)
+
+    assert tuple(got.shape) == (1, 144, 128)
+    assert float((got - ref).abs().max()) < 1e-5
+    assert float(F.cosine_similarity(got.flatten(), ref.flatten(), dim=0)) > 0.999999
+
+
+def test_qwen2_rmsnorm_metal_fp16_extremes_and_overflow_regression(tmp_path: Path):
+    """Regression test: Metal FP16 adaptive RMSNorm stays finite & accurate from 0.0 through 10,000.0,
+    while unscaled standard RMSNorm overflows on large activations (~649.25).
+    """
+    norm_safe = Qwen2VisualRMSNorm(dim=896, eps=1e-6, adaptive_fp16=True).eval()
+    norm_raw = Qwen2VisualRMSNorm(dim=896, eps=1e-6, adaptive_fp16=False, var_scale=1.0).eval()
+    sample = torch.ones(64, 896, dtype=torch.float32)
+
+    p_safe = tmp_path / "rmsnorm_adaptive.tflite"
+    p_raw = tmp_path / "rmsnorm_unscaled.tflite"
+    litert_torch.convert(norm_safe, (sample,)).export(str(p_safe))
+    litert_torch.convert(norm_raw, (sample,)).export(str(p_raw))
+
+    opts = cm.Options(
+        hardware_accelerators=cm.HardwareAccelerator.GPU,
+        gpu_options=cm.GpuOptions(enforce_f32=False, constant_tensor_sharing=True),
+    )
+    cs = cm.CompiledModel.from_file(str(p_safe), options=opts)
+    try:
+        assert cs.is_fully_accelerated()
+        ib, ob = cs.create_input_buffers(0), cs.create_output_buffers(0)
+        cases = [
+            torch.zeros(64, 896),
+            torch.full((64, 896), 1e-6),
+            torch.full((64, 896), 1e-4),
+            torch.full((64, 896), 1e-3),
+            torch.full((64, 896), 1e-2),
+            torch.full((64, 896), 649.25),
+            torch.full((64, 896), 10000.0),
+            torch.cat([torch.full((64, 1), 649.25), torch.zeros(64, 895)], dim=-1),
+            torch.cat([torch.full((64, 1), 1e-4), torch.zeros(64, 895)], dim=-1),
+        ]
+        for x in cases:
+            with torch.no_grad():
+                ref = (x * torch.rsqrt((x * x).mean(dim=-1, keepdim=True) + 1e-6)).numpy()
+            ib[0].write(x.numpy())
+            cs.run_by_index(0, ib, ob)
+            got = ob[0].read(x.numel(), np.float32).reshape(x.shape)
+            assert np.isfinite(got).all(), f"Non-finite adaptive RMSNorm output for max={float(x.max())}"
+            assert float(np.abs(got - ref).max()) < 1e-2
+    finally:
+        cs.close()
+
+    # Confirm unscaled RMSNorm fails/degrades at 649.25 in FP16 (649.25^2 > 65504 -> Inf -> 0/NaN)
+    cr = cm.CompiledModel.from_file(str(p_raw), options=opts)
+    try:
+        ib, ob = cr.create_input_buffers(0), cr.create_output_buffers(0)
+        x_big = torch.full((64, 896), 649.25, dtype=torch.float32)
+        ib[0].write(x_big.numpy())
+        cr.run_by_index(0, ib, ob)
+        got_raw = ob[0].read(x_big.numel(), np.float32).reshape(x_big.shape)
+        assert (not np.isfinite(got_raw).all()) or float(np.abs(got_raw - 1.0).max()) > 0.5
+    finally:
+        cr.close()
+
+
+def test_symmetric_ocr_normalizer_identity_and_literal_preservation():
+    samples = [
+        "INVOICE #INV-2026-0842\nSubtotal: $6,420.00\nGrand Total: $7,575.60",
+        "def apply_neox_rope(x, cos_h, sin_h):\n    return torch.cat([x1 * cos_h - x2 * sin_h], dim=-1)",
+        "Verification tolerance: max_abs_err < 1.0e-5, cosine_similarity >= 0.999999.",
+    ]
+    for s in samples:
+        m = compute_ocr_metrics(s, s)
+        assert m["cer"] == 0.0 and m["wer"] == 0.0 and m["char_similarity"] == 1.0
+
+    # Grounding + HTML table stripping preserves literal #INV-2026-0842 and cell values
+    grounded = (
+        "<|ref|>sub_title<|/ref|><|det|>[[49, 48, 478, 79]]<|/det|>\n"
+        "## INVOICE #INV-2026-0842\n"
+        "<table><tr><td>Item</td><td>Qty</td></tr><tr><td>M4 Pro</td><td>2</td></tr></table>"
+    )
+    assert normalize_ocr_text(grounded) == "INVOICE #INV-2026-0842 Item Qty M4 Pro 2"
+    manifest_p = REPO_ROOT / "artifacts" / "ocr2_eval_fixtures" / "manifest.json"
+    if manifest_p.is_file():
+        for item in json.loads(manifest_p.read_text(encoding="utf-8")):
+            gt = item["ground_truth_text"]
+            m = compute_ocr_metrics(gt, gt)
+            assert m["cer"] == 0.0 and m["wer"] == 0.0, f"Identity failed on {item['id']}: {m}"
 
 
 OCR2_CKPT = REPO_ROOT / "artifacts" / "deepseek-ocr-2"
@@ -239,4 +399,67 @@ def test_real_deepseek_ocr2_vision_fp32_parity():
     max_err = float((up_adapted - our_adapted).abs().max())
     assert cos > 0.999999, f"Expected cos > 0.999999, got {cos}"
     assert max_err < 5e-4, f"Expected max_err < 5e-4, got {max_err}"
+
+
+@pytest.mark.skipif(
+    not (OCR2_CKPT / "model-00001-of-000001.safetensors").is_file(),
+    reason="Requires local deepseek-ai/DeepSeek-OCR-2 safetensors checkpoint.",
+)
+def test_real_deepseek_ocr2_vision_768px_fp32_parity():
+    """Verifies real-weight 768px DeepEncoderV2 (`query_768`, 145 tokens) FP32 parity against upstream."""
+    import importlib.util
+    from safetensors import safe_open
+    from transformers.models.qwen2 import modeling_qwen2
+    from deepseek_ocr_litert.vision_encoder_v2 import DeepEncoderV2VisionEncoder
+
+    st_path = OCR2_CKPT / "model-00001-of-000001.safetensors"
+    spec = importlib.util.spec_from_file_location("up_de2_test_768", str(OCR2_CKPT / "deepencoderv2.py"))
+    assert spec is not None and spec.loader is not None
+    up_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(up_mod)
+
+    torch.manual_seed(1)
+    img_nhwc = torch.rand(1, 768, 768, 3, dtype=torch.float32)
+    img_nchw_norm = (img_nhwc.permute(0, 3, 1, 2) * 2.0 - 1.0).contiguous()
+
+    up_sam = up_mod.build_sam_vit_b().eval()
+    up_q2 = up_mod.build_qwen2_decoder_as_encoder().eval()
+    up_proj = torch.nn.Linear(896, 1280, bias=True).eval()
+    sam_sd, q2_sd = {}, {}
+    with safe_open(str(st_path), framework="pt", device="cpu") as f:
+        for k in f.keys():
+            if k.startswith("model.sam_model."):
+                sam_sd[k[len("model.sam_model."):]] = f.get_tensor(k).float()
+            elif k.startswith("model.qwen2_model."):
+                q2_sd[k[len("model.qwen2_model."):]] = f.get_tensor(k).float()
+        up_proj.weight.data.copy_(f.get_tensor("model.projector.layers.weight").float())
+        up_proj.bias.data.copy_(f.get_tensor("model.projector.layers.bias").float())
+        up_vs = f.get_tensor("model.view_seperator").float()
+    up_sam.load_state_dict(sam_sd, strict=True)
+    up_q2.load_state_dict(q2_sd, strict=True)
+
+    with torch.no_grad():
+        up_sam_out = up_sam(img_nchw_norm)
+        up_sam_flat = up_sam_out.flatten(2).transpose(1, 2)
+        inner = up_q2.model.model
+        x_comb = torch.cat([up_sam_flat, up_q2.query_768.weight.unsqueeze(0)], dim=1)
+        ttids = torch.cat([torch.zeros(1, 144, dtype=torch.long), torch.ones(1, 144, dtype=torch.long)], dim=1)
+        mask_4d = inner._create_custom_4d_mask(288, torch.float32, x_comb.device, 1, ttids)
+        up_q2_out = modeling_qwen2.Qwen2Model.forward(inner, inputs_embeds=x_comb, attention_mask=mask_4d)[0][:, 144:, :]
+        up_proj_out = up_proj(up_q2_out)
+        up_adapted = torch.cat([up_proj_out[0], up_vs[None, :]], dim=0).unsqueeze(0)
+    del up_sam, up_q2, up_proj, sam_sd, q2_sd
+
+    ours = DeepEncoderV2VisionEncoder(DeepEncoderV2Config(image_size=768), global_chunk_h=6, pv_tiles=9).eval()
+    ours.load_from_safetensors(st_path)
+    adp = DeepEncoderV2VisionAdapter(num_queries=144, hidden_size=1280).eval()
+    adp.load_from_safetensors(st_path)
+    with torch.no_grad():
+        our_adapted = adp(ours(img_nhwc))
+
+    assert tuple(our_adapted.shape) == (1, 145, 1280)
+    cos = float(F.cosine_similarity(up_adapted.flatten(), our_adapted.flatten(), dim=0))
+    max_err = float((up_adapted - our_adapted).abs().max())
+    assert cos > 0.999999, f"Expected 768px cos > 0.999999, got {cos}"
+    assert max_err < 5e-4, f"Expected 768px max_err < 5e-4, got {max_err}"
 

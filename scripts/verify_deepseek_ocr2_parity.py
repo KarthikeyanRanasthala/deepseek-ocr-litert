@@ -64,7 +64,14 @@ def load_upstream_deepencoderv2(ckpt_dir: Path):
 def load_test_image_1024(image_path: Path) -> torch.Tensor:
     """Returns NHWC float32 tensor `[1, 1024, 1024, 3]` in `[0, 1]` matching DeepSeek-OCR-2 Base preprocessing."""
     with Image.open(image_path) as raw:
-        img = ImageOps.exif_transpose(raw).convert("RGB")
+        img = ImageOps.exif_transpose(raw)
+        if img.mode in ("RGBA", "LA", "PA") or "transparency" in img.info:
+            rgba = img.convert("RGBA")
+            bg = Image.new("RGB", rgba.size, (255, 255, 255))
+            bg.paste(rgba, mask=rgba.getchannel("A"))
+            img = bg
+        else:
+            img = img.convert("RGB")
         padded = ImageOps.pad(img, (1024, 1024), method=Image.Resampling.BICUBIC, color=(127, 127, 127))
         arr = np.asarray(padded, dtype=np.float32) / 255.0
     return torch.from_numpy(arr).unsqueeze(0).contiguous()
@@ -123,6 +130,13 @@ def run_vision_parity(ckpt_dir: Path, image_path: Path) -> dict:
         inter = ours.forward_with_intermediates(img_nhwc)
         our_adapted = adp(inter["projector_output"])
 
+        # Record Qwen2 per-layer activation magnitudes on fig1.png for documented FP16 outlier evidence
+        x_q2 = torch.cat([inter["sam_flat"].reshape(256, 896), ours.qwen2.query_tokens], dim=0)
+        q2_layer_max_abs: list[float] = []
+        for layer in ours.qwen2.layers:
+            x_q2 = layer(x_q2, ours.qwen2.rope_cos_h, ours.qwen2.rope_sin_h, ours.qwen2.attn_mask)
+            q2_layer_max_abs.append(round(float(x_q2.abs().max()), 3))
+
     up_sam_flat = up_sam_out.flatten(2).transpose(1, 2).numpy()
     pt_results = {}
     for name, ref_arr, got_arr in [
@@ -140,6 +154,8 @@ def run_vision_parity(ckpt_dir: Path, image_path: Path) -> dict:
     print("=== 3. Exporting DeepEncoderV2 & checking LiteRT Metal GPU parity (FP32 & FP16) ===", flush=True)
     ref_proj = up_proj_out.numpy()
     gpu_results = {}
+    multi_image_fp16: dict[str, dict] = {}
+    unscaled_fp16_ablation: dict[str, object] = {}
     with tempfile.TemporaryDirectory(prefix="ocr2_vis_parity_") as td:
         td_p = Path(td)
         fp32_p = td_p / "vis_v2_fp32.tflite"
@@ -196,13 +212,81 @@ def run_vision_parity(ckpt_dir: Path, image_path: Path) -> dict:
                     f"init={init_ms:.0f}ms warm={run_ms:.1f}ms",
                     flush=True,
                 )
+
+                # Multi-image + uniform-canvas FP16 parity sweep on the production FP16 model
+                if label == "metal_w_fp16_a_fp16":
+                    sweep_cases: list[tuple[str, torch.Tensor]] = [("fig1", img_nhwc)]
+                    fixture_dir = Path("artifacts/ocr2_eval_fixtures")
+                    if fixture_dir.is_dir():
+                        for fp in sorted(fixture_dir.glob("ocr_*.png")):
+                            sweep_cases.append((fp.stem, load_test_image_1024(fp)))
+                    sweep_cases.extend(
+                        [
+                            ("solid_black", torch.zeros(1, 1024, 1024, 3, dtype=torch.float32)),
+                            ("solid_gray", torch.full((1, 1024, 1024, 3), 0.5, dtype=torch.float32)),
+                            ("solid_white", torch.ones(1, 1024, 1024, 3, dtype=torch.float32)),
+                        ]
+                    )
+                    for cname, cimg in sweep_cases:
+                        with torch.no_grad():
+                            cref = ours(cimg).numpy()
+                        ib[0].write(cimg.numpy())
+                        c.run_by_index(0, ib, ob)
+                        cgot = ob[0].read(cref.size, np.float32).reshape(cref.shape)
+                        cfin = bool(np.isfinite(cgot).all())
+                        ccos = cosine_sim(cref, cgot) if cfin else 0.0
+                        multi_image_fp16[cname] = {
+                            "finite": cfin,
+                            "cos": round(ccos, 6),
+                            "max_err": round(float(np.abs(cref - cgot).max()), 6) if cfin else float("inf"),
+                        }
+                        print(f"    FP16 sweep [{cname:22s}]: finite={cfin} cos={ccos:.6f}", flush=True)
             finally:
                 c.close()
 
+        # Ablation: unscaled standard RMSNorm (adaptive_fp16=False, var_scale=1.0) on Metal FP16
+        unscaled = DeepEncoderV2VisionEncoder(
+            vcfg, global_chunk_h=8, pv_tiles=16, qwen2_adaptive_fp16=False, qwen2_var_scale=1.0
+        ).eval()
+        unscaled.load_from_safetensors(st_path)
+        unscaled_p = td_p / "vis_v2_unscaled.tflite"
+        litert_torch.signature("serving_default", unscaled, sample_kwargs={"images": img_nhwc}).convert().export(
+            str(unscaled_p)
+        )
+        del unscaled
+        opts_u = cm.Options(
+            hardware_accelerators=cm.HardwareAccelerator.GPU,
+            gpu_options=cm.GpuOptions(enforce_f32=False, constant_tensor_sharing=True),
+        )
+        cu = cm.CompiledModel.from_file(str(unscaled_p), options=opts_u)
+        try:
+            ib, ob = cu.create_input_buffers(0), cu.create_output_buffers(0)
+            ib[0].write(img_nhwc.numpy())
+            cu.run_by_index(0, ib, ob)
+            ugot = ob[0].read(ref_proj.size, np.float32).reshape(ref_proj.shape)
+            ufin = bool(np.isfinite(ugot).all())
+            ucos = cosine_sim(ref_proj, ugot) if ufin else 0.0
+            unscaled_fp16_ablation = {
+                "finite": ufin,
+                "cos": round(ucos, 6),
+                "qwen2_max_abs_overall": max(q2_layer_max_abs),
+                "qwen2_layer_max_abs": q2_layer_max_abs,
+            }
+            print(
+                f"  Unscaled FP16 ablation: finite={ufin} cos={ucos:.6f} "
+                f"(max Qwen2 |act|={max(q2_layer_max_abs):.2f})",
+                flush=True,
+            )
+        finally:
+            cu.close()
+
     return {
         "image": str(image_path),
+        "rmsnorm_mode": "adaptive_fp16",
         "pytorch_fp32": pt_results,
         "litert_metal_gpu": gpu_results,
+        "multi_image_fp16_sweep": multi_image_fp16,
+        "unscaled_fp16_ablation": unscaled_fp16_ablation,
     }
 
 
@@ -314,11 +398,20 @@ def main() -> int:
     out_p = Path("artifacts/milestone8a_ocr2_parity_report.json")
     out_p.write_text(json.dumps(report, indent=2) + "\n")
     print(f"Saved parity report to {out_p}")
-    # Strict FP32 parity assertions
+    # Strict FP32 and production FP16 parity assertions
     assert vis["pytorch_fp32"]["projector_output"]["cos"] > 0.999999
     assert vis["pytorch_fp32"]["adapted_257"]["cos"] > 0.999999
     assert vis["litert_metal_gpu"]["metal_w_fp32_a_fp32"]["full_accel"]
     assert vis["litert_metal_gpu"]["metal_w_fp32_a_fp32"]["cos"] > 0.99999
+    assert vis["litert_metal_gpu"]["metal_w_fp16_a_fp32"]["full_accel"]
+    assert vis["litert_metal_gpu"]["metal_w_fp16_a_fp32"]["finite"]
+    assert vis["litert_metal_gpu"]["metal_w_fp16_a_fp32"]["cos"] > 0.9999
+    assert vis["litert_metal_gpu"]["metal_w_fp16_a_fp16"]["full_accel"]
+    assert vis["litert_metal_gpu"]["metal_w_fp16_a_fp16"]["finite"]
+    assert vis["litert_metal_gpu"]["metal_w_fp16_a_fp16"]["cos"] > 0.995
+    for cname, crow in vis["multi_image_fp16_sweep"].items():
+        assert crow["finite"], f"Non-finite FP16 output on {cname}"
+        assert crow["cos"] > 0.99, f"Low FP16 cosine on {cname}: {crow['cos']}"
     assert dec["cos"] > 0.999999 and dec["top1_match"]
     return 0
 

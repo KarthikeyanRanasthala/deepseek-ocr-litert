@@ -14,6 +14,12 @@ XCFW="${CLITERTLM_XCFW:-}"
 BACKEND="gpu"
 CTX=4096
 REPEAT=2
+IMAGE_SIZE=""
+TASK_MODE=""
+PROMPT=""
+SKIP_COPY_MODEL=0
+CLEAN_STORAGE=0
+RESET_CACHE=0
 ENABLE_RESIDENCY=0
 USE_CONSOLE=1
 CONSOLE_TIMEOUT=600
@@ -25,7 +31,7 @@ Usage: $0 --device <UDID> --model <path.litertlm> [options]
 
 Options:
   --device <UDID>        Physical iOS device identifier (run: xcrun devicectl list devices)
-  --model <path>         Path to Unlimited-SVG .litertlm artifact (relative to repo root or absolute)
+  --model <path>         Path to .litertlm artifact (relative to repo root or absolute)
   --image <path>         Input image path (default: tests/fixtures/play_icon.png)
   --xcfw <path>          Path to CLiteRTLM.xcframework (default: examples/ios/Frameworks or artifacts/...)
   --team <TEAM_ID>       Apple Developer Team ID for code signing
@@ -33,6 +39,12 @@ Options:
   --backend <gpu|cpu>    Execution backend (default: gpu)
   --ctx <tokens>         Context window size (default: 4096)
   --repeat <n>           Number of inference iterations >= 1 (default: 2)
+  --image-size <px>      Preprocess canvas size (default: auto 2048 for SVG, 1024 for OCR-2)
+  --task <svg|ocr>       Benchmark mode (default: auto by model filename)
+  --prompt <text>        Custom user prompt text
+  --skip-copy-model      Skip copying the .litertlm file if already staged in app Documents/
+  --clean-storage        Remove other staged .litertlm models and caches inside the app container first
+  --reset-cache          Clear this model's LiteRT cache directory before engine init
   --no-residency         Disable Metal residency-set pinning (default; required on 6-8 GB iPhones)
   --enable-residency     Enable Metal residency-set pinning
   --no-console           Launch detached without attaching devicectl --console
@@ -52,6 +64,12 @@ while [[ $# -gt 0 ]]; do
     --backend) BACKEND="$2"; shift 2 ;;
     --ctx) CTX="$2"; shift 2 ;;
     --repeat) REPEAT="$2"; shift 2 ;;
+    --image-size) IMAGE_SIZE="$2"; shift 2 ;;
+    --task) TASK_MODE="$2"; shift 2 ;;
+    --prompt) PROMPT="$2"; shift 2 ;;
+    --skip-copy-model) SKIP_COPY_MODEL=1; shift ;;
+    --clean-storage) CLEAN_STORAGE=1; shift ;;
+    --reset-cache) RESET_CACHE=1; shift ;;
     --no-residency) ENABLE_RESIDENCY=0; shift ;;
     --enable-residency) ENABLE_RESIDENCY=1; shift ;;
     --no-console) USE_CONSOLE=0; shift ;;
@@ -132,8 +150,12 @@ xcrun devicectl device install app --device "${DEVICE}" "${APP_PATH}"
 
 MODEL_NAME="$(basename "${MODEL}")"
 IMG_NAME="$(basename "${IMAGE}")"
-echo "=== 3. Copying ${MODEL_NAME} and ${IMG_NAME} to app Documents container ==="
-xcrun devicectl device copy to --device "${DEVICE}" --domain-type appDataContainer --domain-identifier "${BUNDLE_ID}" --source "${MODEL}" --destination "Documents/${MODEL_NAME}"
+if [[ "$SKIP_COPY_MODEL" -eq 0 ]]; then
+  echo "=== 3. Copying ${MODEL_NAME} and ${IMG_NAME} to app Documents container ==="
+  xcrun devicectl device copy to --device "${DEVICE}" --domain-type appDataContainer --domain-identifier "${BUNDLE_ID}" --source "${MODEL}" --destination "Documents/${MODEL_NAME}"
+else
+  echo "=== 3. Reusing staged ${MODEL_NAME}; copying ${IMG_NAME} to app Documents container ==="
+fi
 xcrun devicectl device copy to --device "${DEVICE}" --domain-type appDataContainer --domain-identifier "${BUNDLE_ID}" --source "${IMAGE}" --destination "Documents/${IMG_NAME}"
 
 APP_ARGS=(
@@ -144,6 +166,21 @@ APP_ARGS=(
   --repeat "${REPEAT}"
   --autorun
 )
+if [[ -n "$IMAGE_SIZE" ]]; then
+  APP_ARGS+=(--image-size "${IMAGE_SIZE}")
+fi
+if [[ -n "$TASK_MODE" ]]; then
+  APP_ARGS+=(--task "${TASK_MODE}")
+fi
+if [[ -n "$PROMPT" ]]; then
+  APP_ARGS+=(--prompt "${PROMPT}")
+fi
+if [[ "$CLEAN_STORAGE" -eq 1 ]]; then
+  APP_ARGS+=(--clean-storage)
+fi
+if [[ "$RESET_CACHE" -eq 1 ]]; then
+  APP_ARGS+=(--reset-cache)
+fi
 if [[ "$ENABLE_RESIDENCY" -eq 0 ]]; then
   APP_ARGS+=(--no-residency)
 else

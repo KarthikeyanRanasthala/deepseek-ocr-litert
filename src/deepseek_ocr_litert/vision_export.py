@@ -381,6 +381,9 @@ def export_vision_encoder_v2_standalone(
     image_size: int = 1024,
     global_chunk_h: int = 8,
     pv_tiles: int = 16,
+    sam_var_scale: float = 1.0,
+    qwen2_adaptive_fp16: bool = True,
+    qwen2_var_scale: float | None = None,
     weight_precision: str = "fp16",
     compress_pos_embed: bool = True,
     dfs_schedule: bool = True,
@@ -391,6 +394,9 @@ def export_vision_encoder_v2_standalone(
         vcfg,
         global_chunk_h=global_chunk_h,
         pv_tiles=pv_tiles,
+        sam_var_scale=sam_var_scale,
+        qwen2_var_scale=qwen2_var_scale,
+        qwen2_adaptive_fp16=qwen2_adaptive_fp16,
         compact_rel_pos=True,
         fp16_pos_embed=False,
     ).eval()
@@ -407,7 +413,13 @@ def export_vision_encoder_v2_standalone(
     del enc, edge
 
     cur_p = raw_p
-    info: dict[str, Any] = {"raw_fp32_bytes": raw_p.stat().st_size, "image_size": image_size}
+    info: dict[str, Any] = {
+        "raw_fp32_bytes": raw_p.stat().st_size,
+        "image_size": image_size,
+        "sam_var_scale": sam_var_scale,
+        "qwen2_adaptive_fp16": qwen2_adaptive_fp16 and qwen2_var_scale is None,
+        "qwen2_var_scale": qwen2_var_scale,
+    }
 
     if weight_precision == "fp16":
         q_p = work_dir / "vision_v2_w_fp16.tflite"

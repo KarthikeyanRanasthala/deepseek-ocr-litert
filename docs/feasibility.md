@@ -285,3 +285,9 @@ The following items must be confirmed empirically right now in the Phase 2 feasi
 2. Empirically prove that `renormalized_top_weights=True` does **NOT** renormalize `top_weights` at runtime (tested with unnormalized top-6 softmax probabilities summing to `< 0.5`).
 3. Verify numerical parity of a full representative **DeepSeek-V2 Decoder Block** (RMSNorm + Llama MHA with NeoX RoPE + KV Cache + RMSNorm + Sparse MoE + Shared Experts) for both prefill (`S > 1`) and single-token decode (`S = 1`) on CPU and Metal GPU.
 4. Test `litert-quantizer==0.12.0` MoE recipes (`dynamic_wi8_moe_afp32`, `dynamic_wi4_moe_afp32`, `dynamic_wi4b32_moe_afp32`) on CPU and Metal GPU to detect any Metal kernel or `#13133` failures early.
+
+---
+
+## 12. Milestone 8A Extension: `deepseek-ai/DeepSeek-OCR-2` (`DeepEncoderV2`) [VERIFIED]
+
+Extended the standalone architecture package cleanly to `deepseek-ai/DeepSeek-OCR-2` (Apache-2.0) by reusing the identical 12-layer sparse MoE decoder (`2,234` keys) and SAM ViT-B backbone (`out_channels=896`) while implementing the 24-layer `Qwen2-0.5B` visual causal-flow encoder (`src/deepseek_ocr_litert/vision_encoder_v2.py`) with zero `BROADCAST_TO` ops, grouped 3D-BMM GQA, and adaptive max-normalized FP16 RMSNorm. Verified end-to-end across **macOS M4 Pro (GPU + CPU)**, **Chrome WebGPU**, **physical iPhone 15 (A16 Metal GPU + CPU 4t, zero cold-launch jetsam)**, and **physical OnePlus Pad Lite (Helio G100 CPU 6t + ARM Mali-G57 MC2 OpenCL GPU with `3,332/3,332` vision nodes and `711/711` + `684/684` decoder nodes in single `LITERT_CL` partitions)**. Released 1024 px artifacts execute single-view global OCR (`257` vision tokens); upstream's multi-crop `crop_mode=True` dynamic tiling and `no_repeat_ngram_size=20` are outside the stock single-view `.litertlm` contract.

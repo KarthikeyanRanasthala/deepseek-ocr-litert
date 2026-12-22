@@ -16,6 +16,10 @@ CTX=4096
 REPEAT=2
 THREADS=6
 BACKENDS="cpu,gpu"
+IMAGE_SIZE=""
+TASK_MODE=""
+PROMPT=""
+SKIP_INSTALL=0
 OUT_DIR="artifacts/android_device_logs"
 
 usage() {
@@ -25,14 +29,18 @@ Usage: $0 [--probe-only] [--serial <adb-serial>] --model <path.litertlm> --apk <
 Options:
   --probe-only           Inspect connected device specs and exit
   --serial <id>          Target specific ADB device serial (required when >1 device connected)
-  --model <path>         Path to Unlimited-SVG .litertlm artifact
+  --model <path>         Path to .litertlm artifact
   --image <path>         Input image path (default: tests/fixtures/play_icon.png)
   --apk <path>           Path to built app-debug.apk
   --ctx <tokens>         Context window size (default: 4096)
   --repeat <n>           Iterations per backend >= 1 (default: 2)
   --threads <n>          CPU threads (default: 6)
   --backends <list>      Comma-separated backends (default: cpu,gpu; npu is opt-in)
-  --out-dir <dir>        Host directory for logs and pulled SVGs (default: artifacts/android_device_logs)
+  --image-size <px>      Preprocess canvas size (default: auto 2048 for SVG, 1024 for OCR-2)
+  --task <svg|ocr>       Benchmark mode (default: auto by model filename)
+  --prompt <text>        Custom user prompt text
+  --skip-install         Skip adb install -r when the APK is already installed on the device
+  --out-dir <dir>        Host directory for logs and pulled outputs (default: artifacts/android_device_logs)
 EOF
 }
 
@@ -47,6 +55,10 @@ while [[ $# -gt 0 ]]; do
     --repeat) REPEAT="$2"; shift 2 ;;
     --threads) THREADS="$2"; shift 2 ;;
     --backends) BACKENDS="$2"; shift 2 ;;
+    --image-size) IMAGE_SIZE="$2"; shift 2 ;;
+    --task) TASK_MODE="$2"; shift 2 ;;
+    --prompt) PROMPT="$2"; shift 2 ;;
+    --skip-install) SKIP_INSTALL=1; shift ;;
     --out-dir) OUT_DIR="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown arg: $1" >&2; usage >&2; exit 2 ;;
@@ -126,7 +138,11 @@ LOCAL_SIZE="$(wc -c < "$MODEL" | tr -d ' ')"
 mkdir -p "$OUT_DIR"
 
 echo "=== 3. Install APK & Stage Model + Fixture ==="
-"${ADB_CMD[@]}" install -r "$APK"
+if [[ "$SKIP_INSTALL" -eq 0 ]]; then
+  "${ADB_CMD[@]}" install -r "$APK"
+else
+  echo "Skipping adb install -r (--skip-install)."
+fi
 
 REMOTE_SIZE="$("${ADB_CMD[@]}" shell "run-as ${PKG} stat -c%s files/${MODEL_NAME}" 2>/dev/null | tr -d '\r' || echo 0)"
 NEED_PUSH=1
@@ -174,19 +190,31 @@ for BE in "${BE_LIST[@]}"; do
   "${ADB_CMD[@]}" logcat -c
   "${ADB_CMD[@]}" shell am force-stop "$PKG"
   # Clear ONLY previous per-backend logs and generated outputs before launching
-  "${ADB_CMD[@]}" shell "run-as ${PKG} sh -c 'rm -f files/bench_log_${BE}.txt files/out_${BE}_iter*.svg files/out_${BE}_iter*.raw.txt'" 2>/dev/null || true
-  rm -f "${OUT_DIR}/out_${BE}_ctx${CTX}_iter"*.svg
+  "${ADB_CMD[@]}" shell "run-as ${PKG} sh -c 'rm -f files/bench_log_${BE}.txt files/out_${BE}_iter*.svg files/out_${BE}_iter*.txt files/out_${BE}_iter*.raw.txt'" 2>/dev/null || true
+  rm -f "${OUT_DIR}/out_${BE}_ctx${CTX}_iter"*.svg "${OUT_DIR}/out_${BE}_ctx${CTX}_iter"*.txt
 
   "${ADB_CMD[@]}" shell input keyevent KEYCODE_WAKEUP 2>/dev/null || true
   "${ADB_CMD[@]}" shell wm dismiss-keyguard 2>/dev/null || true
-  "${ADB_CMD[@]}" shell am start -W -n "${PKG}/.MainActivity" \
-    --es model_path "${REMOTE_DIR}/${MODEL_NAME}" \
-    --es image_path "${REMOTE_DIR}/${IMG_NAME}" \
-    --es backend "$BE" \
-    --ei threads "$THREADS" \
-    --ei max_num_tokens "$CTX" \
-    --ei repeat "$REPEAT" \
+  START_ARGS=(
+    am start -W -n "${PKG}/.MainActivity"
+    --es model_path "${REMOTE_DIR}/${MODEL_NAME}"
+    --es image_path "${REMOTE_DIR}/${IMG_NAME}"
+    --es backend "$BE"
+    --ei threads "$THREADS"
+    --ei max_num_tokens "$CTX"
+    --ei repeat "$REPEAT"
     --ez autorun true
+  )
+  if [[ -n "$IMAGE_SIZE" ]]; then
+    START_ARGS+=(--ei image_size "$IMAGE_SIZE")
+  fi
+  if [[ -n "$TASK_MODE" ]]; then
+    START_ARGS+=(--es task "$TASK_MODE")
+  fi
+  if [[ -n "$PROMPT" ]]; then
+    START_ARGS+=(--es prompt "$PROMPT")
+  fi
+  "${ADB_CMD[@]}" shell "${START_ARGS[@]}"
 
   # Wait until persistent bench_log_${BE}.txt logs BENCH_DONE or RUN_ERROR, or app process exits
   LOG_FILE="${OUT_DIR}/android_${BE}_ctx${CTX}.log"
@@ -252,13 +280,15 @@ for BE in "${BE_LIST[@]}"; do
   echo "--- Fallback / Delegate Audit (${BE}) ---"
   grep -iE "will run on the CPU|falling back|fallback|OpenCL|delegate|Metal|WebGPU|NPU|NeuroPilot|GPU|litert" "$LOG_FILE" | tail -n 30 || true
 
-  # Pull generated SVGs only when backend succeeded
+  # Pull generated SVGs or OCR text outputs only when backend succeeded
   if [[ "$BE_OK" -eq 1 ]]; then
     for ITER in $(seq 1 "$REPEAT"); do
-      if "${ADB_CMD[@]}" shell "run-as ${PKG} test -f files/out_${BE}_iter${ITER}.svg" 2>/dev/null; then
+      if "${ADB_CMD[@]}" shell "run-as ${PKG} test -f files/out_${BE}_iter${ITER}.txt" 2>/dev/null; then
+        "${ADB_CMD[@]}" shell "run-as ${PKG} cat files/out_${BE}_iter${ITER}.txt" > "${OUT_DIR}/out_${BE}_ctx${CTX}_iter${ITER}.txt"
+      elif "${ADB_CMD[@]}" shell "run-as ${PKG} test -f files/out_${BE}_iter${ITER}.svg" 2>/dev/null; then
         "${ADB_CMD[@]}" shell "run-as ${PKG} cat files/out_${BE}_iter${ITER}.svg" > "${OUT_DIR}/out_${BE}_ctx${CTX}_iter${ITER}.svg"
       else
-        echo "[${BE}] WARNING: Expected valid SVG missing for iter=${ITER} (may have been invalid XML)." >&2
+        echo "[${BE}] WARNING: Expected output missing for iter=${ITER}." >&2
       fi
     done
   fi

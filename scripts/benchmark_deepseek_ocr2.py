@@ -17,19 +17,31 @@ from PIL import Image, ImageOps
 from deepseek_ocr_litert.parity import get_macos_memory_snapshot
 
 
-def strip_grounding_and_markdown(text: str) -> str:
-    """Normalizes DeepSeek-OCR-2 grounding/markdown/HTML table output to plain text for fair CER/WER."""
-    # Strip <|ref|>...<|/ref|><|det|>[[...]]<|/det|> grounding tags
+def normalize_ocr_text(text: str) -> str:
+    """Symmetric plain-text normalizer for fair DeepSeek-OCR-2 CER/WER evaluation.
+
+    Strips only DeepSeek grounding tags (`<|ref|>`, `<|det|>`), HTML table/layout tags
+    (with tag-name boundaries), ATX markdown heading prefixes at line starts, and fenced
+    code block delimiters, while preserving literal symbols (`#`, `_`, `*`, `|`, backticks,
+    currency symbols, and identifiers) symmetrically on both reference and hypothesis.
+    """
     t = re.sub(r"<\|ref\|>.*?<\|/ref\|>", " ", text, flags=re.DOTALL)
     t = re.sub(r"<\|det\|>.*?<\|/det\|>", " ", t, flags=re.DOTALL)
-    # Strip HTML table tags to space-separated cell text
-    t = re.sub(r"</?(table|thead|tbody|tr|th|td|br|p|div|span|b|i|em|strong|code|pre|sup|sub)[^>]*>", " ", t, flags=re.IGNORECASE)
-    # Strip markdown headings, fences, pipe borders, bold/italic markers
-    t = re.sub(r"```[a-zA-Z0-9_-]*", " ", t)
-    t = re.sub(r"[|#*_`]", " ", t)
+    t = re.sub(
+        r"</?(?:table|thead|tbody|tr|th|td|br|p|div|span|b|i|em|strong|code|pre|sup|sub)(?:\s[^>]*)?>",
+        " ",
+        t,
+        flags=re.IGNORECASE,
+    )
+    t = re.sub(r"(?m)^\s*#{1,6}\s+", "", t)
+    t = re.sub(r"(?m)^\s*```[a-zA-Z0-9_-]*\s*$", " ", t)
     t = t.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
     t = re.sub(r"\s+", " ", t).strip()
     return t
+
+
+# Backwards-compatible alias
+strip_grounding_and_markdown = normalize_ocr_text
 
 
 def _edit_distance(a: list, b: list) -> int:
@@ -51,8 +63,8 @@ def _edit_distance(a: list, b: list) -> int:
 
 
 def compute_ocr_metrics(ref_raw: str, hyp_raw: str) -> dict[str, float | int]:
-    ref = re.sub(r"\s+", " ", ref_raw).strip()
-    hyp = strip_grounding_and_markdown(hyp_raw)
+    ref = normalize_ocr_text(ref_raw)
+    hyp = normalize_ocr_text(hyp_raw)
     ref_chars = list(ref)
     hyp_chars = list(hyp)
     c_dist = _edit_distance(ref_chars, hyp_chars)
@@ -76,11 +88,21 @@ def compute_ocr_metrics(ref_raw: str, hyp_raw: str) -> dict[str, float | int]:
 
 def prepare_canvas(image_path: Path, out_png: Path, image_size: int = 1024) -> Path:
     with Image.open(image_path) as raw_img:
-        img = ImageOps.exif_transpose(raw_img).convert("RGB")
-        padded = ImageOps.pad(
-            img, (image_size, image_size), method=Image.Resampling.BICUBIC, color=(127, 127, 127)
-        )
-        padded.save(out_png)
+        img = ImageOps.exif_transpose(raw_img)
+        if img.mode in ("RGBA", "LA", "PA") or "transparency" in img.info:
+            rgba = img.convert("RGBA")
+            bg = Image.new("RGB", rgba.size, (255, 255, 255))
+            bg.paste(rgba, mask=rgba.getchannel("A"))
+            img = bg
+        else:
+            img = img.convert("RGB")
+        if image_size == 768:
+            canvas = img.resize((image_size, image_size), resample=Image.Resampling.BICUBIC)
+        else:
+            canvas = ImageOps.pad(
+                img, (image_size, image_size), method=Image.Resampling.BICUBIC, color=(127, 127, 127)
+            )
+        canvas.save(out_png)
     return out_png
 
 
@@ -92,7 +114,7 @@ def benchmark_model(
     image_size: int = 1024,
     max_num_tokens: int = 8192,
     max_output_tokens: int = 2048,
-    prompt_suffix: str = "\n<|grounding|>Convert the document to markdown. ",
+    prompt_suffix: str = "\n<|grounding|>Convert the document to markdown.",
 ) -> dict:
     fixtures = json.loads(manifest_path.read_text(encoding="utf-8"))
     be = lm.Backend.GPU() if backend == "gpu" else lm.Backend.CPU(thread_count=8)
@@ -171,9 +193,12 @@ def benchmark_model(
     mean_wer = sum(r["wer"] for r in results) / len(results)
     mean_sim = sum(r["char_similarity"] for r in results) / len(results)
     mean_ttft = sum(r["ttft_s"] for r in results) / len(results)
+    warm_rows = results[1:] if len(results) > 1 else results
+    warm_mean_ttft = sum(r["ttft_s"] for r in warm_rows) / len(warm_rows)
     mean_prefill = sum(r["prefill_tok_s"] for r in results) / len(results)
     mean_decode = sum(r["decode_tok_s"] for r in results) / len(results)
-    peak_phys = max(r["phys_footprint_gb"] for r in results)
+    max_post_conv_phys = max(r["phys_footprint_gb"] for r in results)
+    peak_host_rss = max(r["peak_rss_gb"] for r in results)
 
     return {
         "model": str(model_path),
@@ -181,6 +206,7 @@ def benchmark_model(
         "backend": backend,
         "image_size": image_size,
         "max_num_tokens": max_num_tokens,
+        "prompt_suffix": prompt_suffix,
         "cold_init_s": round(cold_init_s, 3),
         "warm_init_s": round(warm_init_s, 3),
         "summary": {
@@ -189,9 +215,11 @@ def benchmark_model(
             "mean_wer": round(mean_wer, 4),
             "mean_char_similarity": round(mean_sim, 4),
             "mean_ttft_s": round(mean_ttft, 3),
+            "warm_mean_ttft_s": round(warm_mean_ttft, 3),
             "mean_prefill_tok_s": round(mean_prefill, 1),
             "mean_decode_tok_s": round(mean_decode, 1),
-            "peak_phys_footprint_gb": round(peak_phys, 3),
+            "max_post_conv_phys_footprint_gb": round(max_post_conv_phys, 3),
+            "peak_host_rss_gb": round(peak_host_rss, 3),
         },
         "results": results,
     }

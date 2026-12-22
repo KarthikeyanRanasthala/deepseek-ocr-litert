@@ -2,7 +2,7 @@
 
 Standalone, direct-from-checkpoint, architecture-level **LiteRT / LiteRT-LM** conversion tooling, validated `.litertlm` model artifacts, and minimal official-SDK integration examples for the **DeepSeek-OCR VLM family**:
 - **`baidu/Unlimited-SVG`** (`DeepEncoder` `2048×2048` + sparse MoE decoder, **4K / 8K / 16K / 32K** contexts — released `v0.1.0`)
-- **`deepseek-ai/DeepSeek-OCR-2`** (`DeepEncoderV2` `1024×1024` SAM ViT-B + Qwen2-0.5B causal flow + sparse MoE decoder, **4K / 8K** contexts — Milestone 8A, verified on macOS GPU/CPU and Chrome WebGPU)
+- **`deepseek-ai/DeepSeek-OCR-2`** (`DeepEncoderV2` `1024×1024` SAM ViT-B + Qwen2-0.5B causal flow + sparse MoE decoder, **4K / 8K** single-view global OCR — Milestone 8A, verified on macOS M4 Pro GPU/CPU, Chrome WebGPU, physical iPhone 15 Metal GPU, and physical OnePlus Pad Lite CPU + Mali-G57 OpenCL GPU)
 
 > **Core Project Direction:** We build optimized `.litertlm` artifacts and reproducible conversion tooling targeting **Google's unmodified official LiteRT-LM runtimes** (`litert-lm==0.21.0`, `litertlm-android:0.21.0`, `CLiteRTLM.xcframework v0.21.0`, `@litert-lm/core@0.22.0-nightly.20261220`) — **not** another custom inference runtime or SDK wrapper.  
 > **Prebuilt `.litertlm` Models (v0.1.0):** Download all 10 validated desktop, browser, and mobile artifacts + SHA-256 checksums on Hugging Face: **[`karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM`](https://huggingface.co/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM)**.  
@@ -163,15 +163,15 @@ Verified directly against Baidu's PyTorch reference (`modeling_unlimitedsvg.py`,
   - [docs/mobile-feasibility.md](docs/mobile-feasibility.md) — Physical iPhone 15, iQOO Z10R & OnePlus Pad Lite single-fixture smoke validation + `<= 96 MiB` static buffer audit
   - [docs/browser-webgpu-feasibility.md](docs/browser-webgpu-feasibility.md) — Chrome WebGPU live 180–193 approx. tok/s results, memory experiments, and upstream roadmap
   - [docs/feasibility.md](docs/feasibility.md) — Phase 0 architecture & toolchain feasibility research
-  - [docs/decisions.md](docs/decisions.md) — Architecture Decision Records (`ADR-001` – `ADR-012`)
+  - [docs/decisions.md](docs/decisions.md) — Architecture Decision Records (`ADR-001` – `ADR-013`)
   - [docs/blockers.md](docs/blockers.md) — Tracked upstream LiteRT / LiteRT-LM blockers & mitigations
   - [docs/releases/v0.1.0.md](docs/releases/v0.1.0.md) — Final `v0.1.0` release notes
   - [docs/upstream/](docs/upstream/) — Publication-ready HF model cards (`Unlimited-SVG` & draft `DeepSeek-OCR-2`), immutable SHA-256 checksums (`checksums.txt`, `SHA256SUMS.release.txt`, `SHA256SUMS.deepseek-ocr-2.txt`), and 3 filed `google-ai-edge/LiteRT` bug reports ([`#13457`](https://github.com/google-ai-edge/LiteRT/issues/13457), [`#13458`](https://github.com/google-ai-edge/LiteRT/issues/13458), [`#13459`](https://github.com/google-ai-edge/LiteRT/issues/13459))
-  - [examples/run_ocr2.py](examples/run_ocr2.py) & [scripts/build_deepseek_ocr2.py](scripts/build_deepseek_ocr2.py) — Standalone `DeepSeek-OCR-2` converter and official-SDK streaming OCR CLI (`0.54 s` warm TTFT, `230–244 tok/s` GPU on M4 Pro; `0.81–0.84 s` TTFT in Chrome WebGPU)
+  - [examples/run_ocr2.py](examples/run_ocr2.py) & [scripts/build_deepseek_ocr2.py](scripts/build_deepseek_ocr2.py) — Standalone `DeepSeek-OCR-2` converter and official-SDK streaming OCR CLI (`0.55 s` warm TTFT, `219.0–246.5 tok/s` native GPU on M4 Pro [`99.02%` 5-doc char sim on `8k-int4_b32`]; `208.9 chunks/s` in Chrome WebGPU; verified on physical iPhone 15 Metal GPU & OnePlus Pad Lite CPU/Mali-G57 OpenCL)
 
 ---
 
 ## Licensing & Attribution
 
 - **Repository Code (`src/`, `scripts/`, `tests/`, `examples/`):** [Apache License 2.0](LICENSE).
-- **Upstream Model Weights & Benchmarks:** MIT License (`baidu/Unlimited-SVG`, `ernie-research/Unlimited-SVG-Bench`, `deepseek-ai/DeepSeek-OCR`, `baidu/Unlimited-OCR`). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for complete attribution.
+- **Upstream Model Weights & Benchmarks:** Apache License 2.0 (`deepseek-ai/DeepSeek-OCR-2`, `Copyright (c) 2023 DeepSeek`) and MIT License (`baidu/Unlimited-SVG`, `ernie-research/Unlimited-SVG-Bench`, `deepseek-ai/DeepSeek-OCR`, `baidu/Unlimited-OCR`). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for complete attribution.

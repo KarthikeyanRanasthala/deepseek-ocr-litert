@@ -25,7 +25,7 @@ This repository builds standalone, direct-from-checkpoint, Apache-2.0 licensed c
 - **DeepSeek-OCR-2** (`deepseek-ai/DeepSeek-OCR-2`)
   - Repository: https://github.com/deepseek-ai/DeepSeek-OCR-2
   - Weights: https://huggingface.co/deepseek-ai/DeepSeek-OCR-2 (`model-00001-of-000001.safetensors` SHA-256 `d8ff67a424ba6f4dd077885eb9d6a05d2537e76fe5491f0e2a9b712f8c8870fa`)
-  - License: Apache License 2.0 (`LICENSE.txt`, Copyright (c) DeepSeek)
+  - License: Apache License 2.0 (`LICENSE.txt`, `Copyright (c) 2023 DeepSeek`)
 
 - **Unlimited-OCR** (`baidu/Unlimited-OCR`)
   - Weights: https://huggingface.co/baidu/Unlimited-OCR

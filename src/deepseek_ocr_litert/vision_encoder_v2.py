@@ -2,7 +2,7 @@
 and Vision Adapter for `deepseek-ai/DeepSeek-OCR-2` (Apache-2.0).
 
 Mathematical ground truth: `deepseek-ai/DeepSeek-OCR-2` (`deepencoderv2.py`,
-`modeling_deepseekocr2.py`, Apache License 2.0, Copyright (c) DeepSeek).
+`modeling_deepseekocr2.py`, Apache License 2.0, Copyright (c) 2023 DeepSeek).
 
 Key design invariants:
 - Reuses `SAMPatchEmbed`, `SAMLocalBlock`, `SAMGlobalBlock`, and `SAMNeckAndDownsampler`
@@ -10,13 +10,17 @@ Key design invariants:
 - Implements the 24-layer Qwen2-0.5B visual causal-flow encoder (`dim=896`, `14` Q heads,
   `2` KV GQA heads, `head_dim=64`, QKV biases, bias-free `o_proj` and SwiGLU `4864` MLP,
   half-split NeoX RoPE with `rope_theta=1_000_000.0`, `rms_norm_eps=1e-6`).
-- Uses a static FP16-safe `[14, 2*N, 2*N]` (broadcast-free `[1, 2*N, 2*N]`) causal-flow
-  attention mask: bidirectional among the `N` SAM visual tokens (`0..N-1`), full cross-attention
-  from the `N` causal query tokens (`N..2*N-1`) to all `N` visual tokens, and lower-triangular
-  causal attention among query tokens.
+- Uses adaptive max-normalized RMSNorm by default so FP16 GPU activations neither overflow
+  on large-magnitude Qwen2 visual layers (`max_abs` up to `649.25`) nor underflow `eps`
+  below FP16 subnormals on near-zero inputs or flush-to-zero GPUs.
+- Uses a static FP16-safe `[1, 2*N, 2*N]` causal-flow attention mask: bidirectional among
+  the `N` SAM visual tokens (`0..N-1`), full cross-attention from the `N` causal query
+  tokens (`N..2*N-1`) to all `N` visual tokens, and lower-triangular causal attention among
+  query tokens.
 - Uses strictly rank <= 4 ops with zero `BROADCAST_TO` and zero KV head duplication via grouped
-  3D BMM (`[n_kv, group * S, D] @ [n_kv, D, S]`), ensuring 100% GPU delegation across Apple Metal,
-  Dawn WebGPU, Chrome WebGPU, and Android Mali OpenCL.
+  3D BMM (`[n_kv, group * S, D] @ [n_kv, D, S]`), verified for 100% single-partition GPU
+  delegation on Apple Metal and Android ARM Mali-G57 OpenCL, and end-to-end Chrome WebGPU
+  execution.
 """
 
 from __future__ import annotations
@@ -66,16 +70,37 @@ def build_causal_flow_mask(n_query: int, neg_inf: float = -1e4) -> torch.Tensor:
 
 
 class Qwen2VisualRMSNorm(nn.Module):
-    """Exact Qwen2 RMSNorm with optional FP16-safe variance scaling (`var_scale`)."""
+    """Exact Qwen2 RMSNorm with FP16-safe adaptive max-normalization by default.
 
-    def __init__(self, dim: int = 896, eps: float = 1e-6, var_scale: float = 1.0):
+    When `adaptive_fp16=True` (and `var_scale is None`), normalizes by
+    `m = clamp_min(amax(|x|), sqrt(eps))`, keeping `|u| <= 1`, `mean(u^2) + (sqrt(eps)/m)^2 >= 1/D`
+    (well above the FP16 minimum normal `6.10e-5`). This eliminates both FP16 overflow on
+    large activations (`max_abs = 649.25` in layers 2-23) and FP16 subnormal/FTZ underflow
+    (`NaN`/`Inf` on zero or near-zero tokens).
+    """
+
+    def __init__(
+        self,
+        dim: int = 896,
+        eps: float = 1e-6,
+        var_scale: float | None = None,
+        adaptive_fp16: bool = True,
+    ):
         super().__init__()
         self.eps = float(eps)
-        self.var_scale = float(var_scale)
+        self.eps_sqrt = math.sqrt(self.eps)
+        self.var_scale = None if var_scale is None else float(var_scale)
+        self.adaptive_fp16 = bool(adaptive_fp16 and self.var_scale is None)
         self.weight = nn.Parameter(torch.ones(dim, dtype=torch.float32))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if self.var_scale == 1.0:
+        if self.adaptive_fp16:
+            m = torch.clamp_min(x.abs().amax(dim=-1, keepdim=True), self.eps_sqrt)
+            u = x / m
+            eps_u = self.eps_sqrt / m
+            var_u = (u * u).mean(dim=-1, keepdim=True)
+            return (u * torch.rsqrt(var_u + eps_u * eps_u)) * self.weight
+        if self.var_scale is None or self.var_scale == 1.0:
             var = (x * x).mean(dim=-1, keepdim=True)
             return x * torch.rsqrt(var + self.eps) * self.weight
         xs = x * self.var_scale
@@ -169,12 +194,17 @@ class Qwen2VisualLayer(nn.Module):
         num_kv_heads: int = 2,
         intermediate_size: int = 4864,
         rms_norm_eps: float = 1e-6,
-        var_scale: float = 1.0,
+        var_scale: float | None = None,
+        adaptive_fp16: bool = True,
     ):
         super().__init__()
-        self.input_layernorm = Qwen2VisualRMSNorm(dim, eps=rms_norm_eps, var_scale=var_scale)
+        self.input_layernorm = Qwen2VisualRMSNorm(
+            dim, eps=rms_norm_eps, var_scale=var_scale, adaptive_fp16=adaptive_fp16
+        )
         self.self_attn = Qwen2VisualAttention(dim, num_heads, num_kv_heads)
-        self.post_attention_layernorm = Qwen2VisualRMSNorm(dim, eps=rms_norm_eps, var_scale=var_scale)
+        self.post_attention_layernorm = Qwen2VisualRMSNorm(
+            dim, eps=rms_norm_eps, var_scale=var_scale, adaptive_fp16=adaptive_fp16
+        )
         self.mlp = Qwen2VisualMLP(dim, intermediate_size)
 
     def forward(
@@ -196,7 +226,8 @@ class Qwen2Decoder2EncoderExport(nn.Module):
         self,
         cfg: DeepEncoderV2Config,
         *,
-        var_scale: float = 1.0,
+        var_scale: float | None = None,
+        adaptive_fp16: bool = True,
     ):
         super().__init__()
         self.cfg = cfg
@@ -226,11 +257,17 @@ class Qwen2Decoder2EncoderExport(nn.Module):
                     intermediate_size=cfg.qwen2_intermediate_size,
                     rms_norm_eps=cfg.qwen2_rms_norm_eps,
                     var_scale=var_scale,
+                    adaptive_fp16=adaptive_fp16,
                 )
                 for _ in range(cfg.qwen2_num_layers)
             ]
         )
-        self.norm = Qwen2VisualRMSNorm(cfg.qwen2_hidden_size, eps=cfg.qwen2_rms_norm_eps, var_scale=var_scale)
+        self.norm = Qwen2VisualRMSNorm(
+            cfg.qwen2_hidden_size,
+            eps=cfg.qwen2_rms_norm_eps,
+            var_scale=var_scale,
+            adaptive_fp16=adaptive_fp16,
+        )
 
     def load_from_handle(self, st_handle) -> None:
         if self.n_query == 256:
@@ -280,7 +317,8 @@ class DeepEncoderV2VisionEncoder(nn.Module):
         global_chunk_h: int = 8,
         pv_tiles: int = 16,
         sam_var_scale: float = 1.0,
-        qwen2_var_scale: float = 0.0625,
+        qwen2_var_scale: float | None = None,
+        qwen2_adaptive_fp16: bool = True,
         sam_local_attn_mode: Literal["bmm", "sdpa_mask", "sdpa_aug"] = "bmm",
         sam_global_attn_mode: Literal["bmm", "sdpa_mask", "sdpa_aug"] = "bmm",
         compact_rel_pos: bool = True,
@@ -327,7 +365,9 @@ class DeepEncoderV2VisionEncoder(nn.Module):
             var_scale=sam_var_scale,
             out_channels=self.cfg.sam_out_channels,
         )
-        self.qwen2 = Qwen2Decoder2EncoderExport(self.cfg, var_scale=qwen2_var_scale)
+        self.qwen2 = Qwen2Decoder2EncoderExport(
+            self.cfg, var_scale=qwen2_var_scale, adaptive_fp16=qwen2_adaptive_fp16
+        )
         self.projector = nn.Linear(self.cfg.qwen2_hidden_size, self.cfg.projector_out_dim, bias=True)
 
     def load_from_safetensors(self, safetensors_path: Path) -> None:
