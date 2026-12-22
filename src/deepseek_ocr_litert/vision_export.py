@@ -21,11 +21,16 @@ from litert_quantizer import recipe as recipe_lib
 from litert_quantizer import recipe_manager
 from litert_quantizer.utils import tfl_flatbuffer_utils as tfu
 
+from deepseek_ocr_litert.config import DeepEncoderV2Config
 from deepseek_ocr_litert.litert_runner import quantize_tflite
 from deepseek_ocr_litert.vision_encoder import (
     DeepEncoderVisionAdapter,
     DeepEncoderVisionEncoder,
     UnlimitedSVGEmbedder,
+)
+from deepseek_ocr_litert.vision_encoder_v2 import (
+    DeepEncoderV2VisionAdapter,
+    DeepEncoderV2VisionEncoder,
 )
 
 
@@ -368,6 +373,83 @@ def export_vision_adapter_standalone(
     return {"final_bytes": out_tflite.stat().st_size}
 
 
+def export_vision_encoder_v2_standalone(
+    safetensors_path: Path,
+    out_tflite: Path,
+    work_dir: Path,
+    *,
+    image_size: int = 1024,
+    global_chunk_h: int = 8,
+    pv_tiles: int = 16,
+    weight_precision: str = "fp16",
+    compress_pos_embed: bool = True,
+    dfs_schedule: bool = True,
+) -> dict[str, Any]:
+    """Exports DeepEncoderV2 (`SAM ViT-B` + `Qwen2-0.5B` + `896->1280` projector) directly from safetensors."""
+    vcfg = DeepEncoderV2Config(image_size=image_size)
+    enc = DeepEncoderV2VisionEncoder(
+        vcfg,
+        global_chunk_h=global_chunk_h,
+        pv_tiles=pv_tiles,
+        compact_rel_pos=True,
+        fp16_pos_embed=False,
+    ).eval()
+    enc.load_from_safetensors(safetensors_path)
+
+    sample = torch.zeros((1, image_size, image_size, 3), dtype=torch.float32)
+    raw_p = work_dir / "vision_v2_raw_fp32.tflite"
+    edge = litert_torch.signature(
+        "serving_default",
+        enc,
+        sample_kwargs={"images": sample},
+    ).convert()
+    edge.export(str(raw_p))
+    del enc, edge
+
+    cur_p = raw_p
+    info: dict[str, Any] = {"raw_fp32_bytes": raw_p.stat().st_size, "image_size": image_size}
+
+    if weight_precision == "fp16":
+        q_p = work_dir / "vision_v2_w_fp16.tflite"
+        quantize_tflite(cur_p, q_p, build_vision_fp16_weight_recipe())
+        info["after_float_casting_bytes"] = q_p.stat().st_size
+        cur_p = q_p
+        if compress_pos_embed:
+            c_p = work_dir / "vision_v2_w_fp16_pos16.tflite"
+            c_info = compress_large_fp32_constants_to_fp16_dequant(cur_p, c_p, min_bytes=1_000_000)
+            info["pos_embed_compression"] = c_info
+            cur_p = c_p
+    elif weight_precision != "fp32":
+        raise ValueError(f"Unsupported vision weight_precision: {weight_precision}")
+
+    if dfs_schedule:
+        s_info = schedule_ops_dfs_low_memory(cur_p, out_tflite)
+        info["dfs_schedule"] = s_info
+    else:
+        out_tflite.parent.mkdir(parents=True, exist_ok=True)
+        out_tflite.write_bytes(cur_p.read_bytes())
+
+    info["final_bytes"] = out_tflite.stat().st_size
+    return info
+
+
+def export_vision_adapter_v2_standalone(
+    safetensors_path: Path,
+    out_tflite: Path,
+    *,
+    num_queries: int = 256,
+    hidden_size: int = 1280,
+) -> dict[str, Any]:
+    """Exports GPU-native DeepEncoderV2 `tf_lite_vision_adapter` (`[1, 256, 1280] -> [1, 257, 1280]`)."""
+    adp = DeepEncoderV2VisionAdapter(num_queries=num_queries, hidden_size=hidden_size).eval()
+    adp.load_from_safetensors(safetensors_path)
+    sample = torch.zeros((1, num_queries, hidden_size), dtype=torch.float32)
+    out_tflite.parent.mkdir(parents=True, exist_ok=True)
+    edge = litert_torch.convert(adp, (sample,))
+    edge.export(str(out_tflite))
+    return {"final_bytes": out_tflite.stat().st_size}
+
+
 def export_embedder_standalone(
     safetensors_path: Path,
     out_dir: Path,
@@ -419,21 +501,21 @@ def export_embedder_standalone(
     return m_p, w_p, {"quant": quant, "model_bytes": m_p.stat().st_size, "weights_bytes": w_p.stat().st_size}
 
 
-def write_unlimited_svg_llm_metadata(
+def write_deepseek_ocr_llm_metadata(
     out_pb: Path,
     *,
     max_num_tokens: int = 8192,
-    image_size: int = 2048,
+    image_size: int = 1024,
     bos_token_id: int = 0,
     eos_token_id: int = 1,
     min_runtime_version: str = "0.19.0",
 ) -> Path:
-    """Writes stock LiteRT-LM `LlmMetadataProto` for Unlimited-SVG / DeepSeek-OCR."""
+    """Writes stock LiteRT-LM `LlmMetadataProto` for the DeepSeek-OCR VLM family."""
     meta = llm_metadata_pb2.LlmMetadata()
     meta.start_token.token_ids.ids.append(bos_token_id)
     stop = meta.stop_tokens.add()
     stop.token_ids.ids.append(eos_token_id)
-    # Empty prompt templates (plain prompt pass-through matching baidu/Unlimited-SVG)
+    # Empty prompt templates (plain prompt pass-through matching DeepSeek-OCR / DeepSeek-OCR-2 / Unlimited-SVG)
     meta.prompt_templates.user.prefix = ""
     meta.prompt_templates.user.suffix = ""
     meta.prompt_templates.model.prefix = ""
@@ -461,3 +543,23 @@ def write_unlimited_svg_llm_metadata(
     out_pb.parent.mkdir(parents=True, exist_ok=True)
     out_pb.write_bytes(meta.SerializeToString())
     return out_pb
+
+
+def write_unlimited_svg_llm_metadata(
+    out_pb: Path,
+    *,
+    max_num_tokens: int = 8192,
+    image_size: int = 2048,
+    bos_token_id: int = 0,
+    eos_token_id: int = 1,
+    min_runtime_version: str = "0.19.0",
+) -> Path:
+    """Writes stock LiteRT-LM `LlmMetadataProto` for Unlimited-SVG / DeepSeek-OCR."""
+    return write_deepseek_ocr_llm_metadata(
+        out_pb,
+        max_num_tokens=max_num_tokens,
+        image_size=image_size,
+        bos_token_id=bos_token_id,
+        eos_token_id=eos_token_id,
+        min_runtime_version=min_runtime_version,
+    )

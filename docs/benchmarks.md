@@ -357,3 +357,33 @@ Evaluated on the **50-image stratified subset (10% of the 500-image `ernie-resea
 *\*iPhone 15 initial cold launch under default residency hit iOS jetsam (`SIGKILL 9`) at the `4,086 MiB` headroom cap; cold-cache launch with `enable_metal_residency_set=false` has not yet been re-tested.*  
 *†The initial M7 APK on OnePlus Pad Lite logged `device_xml_valid=false` (Expat quirk) while offline `xmllint`/`svg_validation.py` passed 4/4; the post-remediation `e7344fc` physical re-test confirmed **`device xml_valid=true`** on-device (`SSIM = 0.9915`, `8.89 tok/s`, `9.00 s` warm init).*  
 *(MediaTek NPU on both iQOO Z10R and OnePlus Pad Lite was audited via `Backend.NPU` and explicitly rejected as **Unsupported** because stock `litertlm-android:0.21.0` silently fell back `647/711` decoder + `6,551/6,555` vision nodes to CPU `TfLiteXNNPackDelegate`. Raw JSON evidence: `artifacts/milestone7_iphone15_physical_results.json`, `artifacts/milestone7_iqoo_z10r_results.json`, `artifacts/milestone7_oneplus_pad_lite_results.json`, `artifacts/milestone7_post_remediation_mobile_retest.json`, `artifacts/milestone7_browser_mem_experiments.json`, `artifacts/milestone7_browser_demo_smoke.json`, `artifacts/milestone7_mobile4k_macos_eval.json`.)*
+
+---
+
+## Milestone 8A: `deepseek-ai/DeepSeek-OCR-2` (`DeepEncoderV2` + Sparse MoE) Parity & Benchmarks
+
+### 8A.1 Real-Weight PyTorch FP32 & Apple Metal GPU Parity (`artifacts/milestone8a_ocr2_parity_report.json`)
+
+Verified directly against upstream `deepseek-ai/DeepSeek-OCR-2` (`deepencoderv2.py` with explicit 4D causal-flow mask + independent pure-PyTorch Llama-MHA/MoE decoder oracle) on `artifacts/deepseek-ocr-2/assets/fig1.png`:
+
+| Component / Backend | Precision | Full GPU Accel | Size | Cosine Sim | Max Abs Error | Warm Metal Latency |
+| :--- | :--- | :---: | ---: | :---: | :---: | ---: |
+| **PyTorch `DeepEncoderV2` (`sam_flat`, `qwen2_out`, `projector`, `adapted_257`)** | FP32 | — | — | **`1.00000000`** | `1.26e-05 – 7.32e-05` | — |
+| **PyTorch Sparse MoE Decoder (real weights, `seq_len=4`)** | FP32 | — | — | **`1.00000000`** (`top1=True`) | `9.54e-06` | — |
+| **LiteRT Metal GPU `DeepEncoderV2`** | `w_fp32 / a_fp32` | **`True`** | `1,828.3 MB` | **`1.00000000`** | `8.17e-05` | `509.1 ms` |
+| **LiteRT Metal GPU `DeepEncoderV2`** | `w_fp16 / a_fp32` | **`True`** | **`920.4 MB`** | **`0.99999987`** | `3.87e-03` | `506.0 ms` |
+| **LiteRT Metal GPU `DeepEncoderV2`** *(with `qwen2_var_scale=0.0625`)* | `w_fp16 / a_fp16` | **`True`** | **`920.4 MB`** | **`0.998381`** *(was `0.0958` without scaling)* | `2.97e-01` | **`364.5 ms`** |
+
+### 8A.2 End-to-End OCR Quality, Latency & Memory Benchmarks (Apple M4 Pro, macOS 27.3)
+
+Evaluated across 5 ground-truth document fixtures (`ocr_invoice`, `ocr_paper_abstract`, `ocr_benchmark_table`, `ocr_two_column_news`, `ocr_code_and_formula`; `scripts/generate_ocr_fixtures.py`, `scripts/benchmark_deepseek_ocr2.py`) using greedy decoding (`--mode markdown`) on unmodified `litert-lm==0.21.0` and Chrome WebGPU (`@litert-lm/core@0.22.0-nightly.20261220`). Raw JSON reports: `artifacts/milestone8a_bench_*.json`, `artifacts/milestone8a_browser_webgpu_ocr2.json`.
+
+| Profile & Runtime | Disk Size | Max Static Active Tensor | Cold / Warm Init | Warm TTFT | Mean Prefill | Mean Decode | Peak `phys_footprint` | 5-Doc Mean CER / Char Sim | Exact Per-Doc Highlights |
+| :--- | ---: | :---: | :---: | ---: | ---: | ---: | ---: | :---: | :--- |
+| **`deepseek-ocr-2-8k-int4_b32`** (`litert-lm`, GPU) | `2.963 GB` | `157.81 MiB` | `3.47 s` / **`0.10 s`** | **`0.54 s`** | `1,803 t/s` | **`230.4 t/s`** | `3.23 GiB` | **`0.0236` / `97.65%`** | `CER = 0.0000` on table & 2-col news; `0.0018` on abstract; 2-image single-turn PASS (`2.38 s`, `2,382 t/s` prefill) |
+| **`deepseek-ocr-2-8k-int8_ch`** (`litert-lm`, GPU) | `3.880 GB` | `157.81 MiB` | `4.88 s` / `0.11 s` | **`0.54 s`** | `1,825 t/s` | `220.3 t/s` | `2.99 GiB` | `0.0373` / `96.28%` | `CER = 0.0000` on paper abstract & table |
+| **`deepseek-ocr-2-mobile-4k-int4_b32`** (`litert-lm`, GPU) | `2.813 GB` | **`78.91 MiB`** | `3.02 s` / **`0.10 s`** | **`0.54 s`** | `1,829 t/s` | **`244.0 t/s`** | **`2.61 GiB`** | `0.0374` / `96.27%` | `CER = 0.0000` on table; **pending physical iOS/Android validation** |
+| **`deepseek-ocr-2-mobile-4k-int4_b32`** (`litert-lm`, CPU 8t) | `2.813 GB` | **`78.91 MiB`** | **`0.15 s`** / `0.13 s` | `1.30 s` | `755 t/s` | `87.5 t/s` | `3.49 GiB` | `0.0406` / `95.95%` | `CER = 0.0000` on table, `0.0018` on abstract |
+| **`deepseek-ocr-2-browser-8k-int4_b32`** (Chrome WebGPU) | `2.815 GB` | **`78.91 MiB`** | `7.69 s` cold | **`0.81–0.84 s`** | — | **`147.6–192.9 chunks/s`** | — | `0.0000` (table) / `0.0344` (invoice) | 2-fixture live Chrome WebGPU smoke (`2.61–2.92 s` wall/page, `0` page errors) |
+
+*(Also verified `--mode figure` on official `deepseek-ai/DeepSeek-OCR-2/assets/fig1.png`: `init = 1.18 s`, `wall = 2.47 s`, `decode = 196.4 tok/s`, `108` tokens accurately describing both architecture diagrams and text labels.)*

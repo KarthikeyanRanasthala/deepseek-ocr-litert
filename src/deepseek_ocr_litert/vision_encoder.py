@@ -503,27 +503,70 @@ class SAMGlobalBlock(nn.Module):
 
 
 class SAMNeckAndDownsampler(nn.Module):
-    """SAM neck (`768 -> 256 -> 256`) + `net_2` (`-> 512, /2`) + `net_3` (`-> 1024, /2`)."""
+    """SAM neck (`768 -> 256 -> 256`) + `net_2` (`-> 512, /2`) + `net_3` (`-> out_channels, /2`)."""
 
-    def __init__(self, var_scale: float = 1.0):
+    def __init__(self, var_scale: float = 1.0, out_channels: int = 1024):
         super().__init__()
+        self.out_channels = int(out_channels)
         self.neck_0 = nn.Conv2d(768, 256, kernel_size=1, bias=False)
         self.neck_1 = LayerNorm2dNHWC(256, eps=1e-6, var_scale=var_scale)
         self.neck_2 = nn.Conv2d(256, 256, kernel_size=3, padding=1, bias=False)
         self.neck_3 = LayerNorm2dNHWC(256, eps=1e-6, var_scale=var_scale)
         self.net_2 = nn.Conv2d(256, 512, kernel_size=3, stride=2, padding=1, bias=False)
-        self.net_3 = nn.Conv2d(512, 1024, kernel_size=3, stride=2, padding=1, bias=False)
+        self.net_3 = nn.Conv2d(512, self.out_channels, kernel_size=3, stride=2, padding=1, bias=False)
 
     def forward(self, x_nhwc: torch.Tensor) -> torch.Tensor:
-        # x_nhwc: [1, 128, 128, 768] -> returns sam_flat [1, 1024, 1024] (32*32 tokens, 1024 ch)
+        # x_nhwc: [1, G, G, 768] -> returns sam_flat [1, (G/4)^2, out_channels]
         x = self.neck_0(x_nhwc.permute(0, 3, 1, 2)).permute(0, 2, 3, 1)
         x = self.neck_1(x)
         x = self.neck_2(x.permute(0, 3, 1, 2)).permute(0, 2, 3, 1)
         x = self.neck_3(x)
         x = self.net_2(x.permute(0, 3, 1, 2))
-        x = self.net_3(x)                                   # [1, 1024, 32, 32]
-        x = x.permute(0, 2, 3, 1).reshape(1, -1, 1024)      # [1, 1024, 1024] (avoid flatten(2).transpose)
+        x = self.net_3(x)                                        # [1, C_out, G/4, G/4]
+        x = x.permute(0, 2, 3, 1).reshape(1, -1, self.out_channels)  # avoid flatten(2).transpose
         return x
+
+
+def load_sam_weights_from_handle(
+    sam_patch: SAMPatchEmbed,
+    sam_blocks: nn.ModuleList,
+    sam_neck: SAMNeckAndDownsampler,
+    st_handle,
+    sam_grid: int,
+) -> None:
+    """Shared SAM ViT-B safetensors loader used by both DeepEncoder v1 and DeepEncoderV2."""
+    sam_patch.proj.weight.data.copy_(st_handle.get_tensor("model.sam_model.patch_embed.proj.weight").float())
+    sam_patch.proj.bias.data.copy_(st_handle.get_tensor("model.sam_model.patch_embed.proj.bias").float())
+    raw_sam_pos = st_handle.get_tensor("model.sam_model.pos_embed").float()
+    sam_patch.pos_embed.copy_(interpolate_sam_abs_pos(raw_sam_pos, sam_grid).to(sam_patch.pos_embed.dtype))
+
+    for i, blk in enumerate(sam_blocks):
+        p = f"model.sam_model.blocks.{i}"
+        blk.norm1.weight.data.copy_(st_handle.get_tensor(f"{p}.norm1.weight").float())
+        blk.norm1.bias.data.copy_(st_handle.get_tensor(f"{p}.norm1.bias").float())
+        blk.qkv.weight.data.copy_(st_handle.get_tensor(f"{p}.attn.qkv.weight").float())
+        blk.qkv.bias.data.copy_(st_handle.get_tensor(f"{p}.attn.qkv.bias").float())
+        blk.proj.weight.data.copy_(st_handle.get_tensor(f"{p}.attn.proj.weight").float())
+        blk.proj.bias.data.copy_(st_handle.get_tensor(f"{p}.attn.proj.bias").float())
+        blk.set_rel_pos(
+            st_handle.get_tensor(f"{p}.attn.rel_pos_h").float(),
+            st_handle.get_tensor(f"{p}.attn.rel_pos_w").float(),
+        )
+        blk.norm2.weight.data.copy_(st_handle.get_tensor(f"{p}.norm2.weight").float())
+        blk.norm2.bias.data.copy_(st_handle.get_tensor(f"{p}.norm2.bias").float())
+        blk.mlp.lin1.weight.data.copy_(st_handle.get_tensor(f"{p}.mlp.lin1.weight").float())
+        blk.mlp.lin1.bias.data.copy_(st_handle.get_tensor(f"{p}.mlp.lin1.bias").float())
+        blk.mlp.lin2.weight.data.copy_(st_handle.get_tensor(f"{p}.mlp.lin2.weight").float())
+        blk.mlp.lin2.bias.data.copy_(st_handle.get_tensor(f"{p}.mlp.lin2.bias").float())
+
+    sam_neck.neck_0.weight.data.copy_(st_handle.get_tensor("model.sam_model.neck.0.weight").float())
+    sam_neck.neck_1.norm.weight.data.copy_(st_handle.get_tensor("model.sam_model.neck.1.weight").float())
+    sam_neck.neck_1.norm.bias.data.copy_(st_handle.get_tensor("model.sam_model.neck.1.bias").float())
+    sam_neck.neck_2.weight.data.copy_(st_handle.get_tensor("model.sam_model.neck.2.weight").float())
+    sam_neck.neck_3.norm.weight.data.copy_(st_handle.get_tensor("model.sam_model.neck.3.weight").float())
+    sam_neck.neck_3.norm.bias.data.copy_(st_handle.get_tensor("model.sam_model.neck.3.bias").float())
+    sam_neck.net_2.weight.data.copy_(st_handle.get_tensor("model.sam_model.net_2.weight").float())
+    sam_neck.net_3.weight.data.copy_(st_handle.get_tensor("model.sam_model.net_3.weight").float())
 
 
 # ---------------------------------------------------------------------------
@@ -691,41 +734,7 @@ class DeepEncoderVisionEncoder(nn.Module):
 
     def load_from_safetensors(self, safetensors_path: Path) -> None:
         with safe_open(str(safetensors_path), framework="pt", device="cpu") as f:
-            # SAM patch + interpolated abs pos_embed (64 -> 128)
-            self.sam_patch.proj.weight.data.copy_(f.get_tensor("model.sam_model.patch_embed.proj.weight").float())
-            self.sam_patch.proj.bias.data.copy_(f.get_tensor("model.sam_model.patch_embed.proj.bias").float())
-            raw_sam_pos = f.get_tensor("model.sam_model.pos_embed").float()
-            self.sam_patch.pos_embed.copy_(interpolate_sam_abs_pos(raw_sam_pos, self.sam_grid).to(self.sam_patch.pos_embed.dtype))
-
-            # SAM 12 blocks
-            for i, blk in enumerate(self.sam_blocks):
-                p = f"model.sam_model.blocks.{i}"
-                blk.norm1.weight.data.copy_(f.get_tensor(f"{p}.norm1.weight").float())
-                blk.norm1.bias.data.copy_(f.get_tensor(f"{p}.norm1.bias").float())
-                blk.qkv.weight.data.copy_(f.get_tensor(f"{p}.attn.qkv.weight").float())
-                blk.qkv.bias.data.copy_(f.get_tensor(f"{p}.attn.qkv.bias").float())
-                blk.proj.weight.data.copy_(f.get_tensor(f"{p}.attn.proj.weight").float())
-                blk.proj.bias.data.copy_(f.get_tensor(f"{p}.attn.proj.bias").float())
-                blk.set_rel_pos(
-                    f.get_tensor(f"{p}.attn.rel_pos_h").float(),
-                    f.get_tensor(f"{p}.attn.rel_pos_w").float(),
-                )
-                blk.norm2.weight.data.copy_(f.get_tensor(f"{p}.norm2.weight").float())
-                blk.norm2.bias.data.copy_(f.get_tensor(f"{p}.norm2.bias").float())
-                blk.mlp.lin1.weight.data.copy_(f.get_tensor(f"{p}.mlp.lin1.weight").float())
-                blk.mlp.lin1.bias.data.copy_(f.get_tensor(f"{p}.mlp.lin1.bias").float())
-                blk.mlp.lin2.weight.data.copy_(f.get_tensor(f"{p}.mlp.lin2.weight").float())
-                blk.mlp.lin2.bias.data.copy_(f.get_tensor(f"{p}.mlp.lin2.bias").float())
-
-            # SAM neck + net_2 + net_3
-            self.sam_neck.neck_0.weight.data.copy_(f.get_tensor("model.sam_model.neck.0.weight").float())
-            self.sam_neck.neck_1.norm.weight.data.copy_(f.get_tensor("model.sam_model.neck.1.weight").float())
-            self.sam_neck.neck_1.norm.bias.data.copy_(f.get_tensor("model.sam_model.neck.1.bias").float())
-            self.sam_neck.neck_2.weight.data.copy_(f.get_tensor("model.sam_model.neck.2.weight").float())
-            self.sam_neck.neck_3.norm.weight.data.copy_(f.get_tensor("model.sam_model.neck.3.weight").float())
-            self.sam_neck.neck_3.norm.bias.data.copy_(f.get_tensor("model.sam_model.neck.3.bias").float())
-            self.sam_neck.net_2.weight.data.copy_(f.get_tensor("model.sam_model.net_2.weight").float())
-            self.sam_neck.net_3.weight.data.copy_(f.get_tensor("model.sam_model.net_3.weight").float())
+            load_sam_weights_from_handle(self.sam_patch, self.sam_blocks, self.sam_neck, f, self.sam_grid)
 
             # CLIP embeddings + pre_layrnorm + 24 layers
             cls_emb = f.get_tensor("model.vision_model.embeddings.class_embedding").float()

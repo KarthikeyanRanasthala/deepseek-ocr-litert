@@ -1,0 +1,4 @@
+f0b3bb3159a19abd7cc6d7fbe9c11b2d5719dc673eb729f64a33c635c7431dbc  deepseek-ocr-2-8k-int4_b32.litertlm
+a11402be073dc337e374b66964240435d94d55a825b5eb6a07a623a57132a574  deepseek-ocr-2-8k-int8_ch.litertlm
+2a3e3a71bb9f54d2ab232b5a257ea69ddb62307d6ed14c98ca3d99ec44e85038  deepseek-ocr-2-mobile-4k-int4_b32.litertlm
+86655c00016878c0210b0b20df4e33d79ed8e7b677c032770b0f1c4453a68a55  deepseek-ocr-2-browser-8k-int4_b32.litertlm
