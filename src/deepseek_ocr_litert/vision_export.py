@@ -100,22 +100,35 @@ _FP16_DEQUANT_ALLOWED_CONSUMERS = frozenset(
     }
 )
 
+_FP16_DEQUANT_ALLOWED_CONSUMERS_V1 = frozenset(
+    {
+        tfl_s.BuiltinOperator.ADD,
+        tfl_s.BuiltinOperator.SUB,
+        tfl_s.BuiltinOperator.MUL,
+        tfl_s.BuiltinOperator.BATCH_MATMUL,
+    }
+)
+
 
 def compress_large_fp32_constants_to_fp16_dequant(
     src_tflite: Path,
     dst_tflite: Path,
     *,
     min_bytes: int = 1_000_000,
+    allowed_consumers: frozenset[int] = _FP16_DEQUANT_ALLOWED_CONSUMERS,
 ) -> dict[str, Any]:
     """Converts large inline FP32 constant tensors (e.g. interpolated pos_embed) to FLOAT16 + DEQUANTIZE.
 
-    Restricted strictly to constants whose consumers are ALL elementwise ops (`ADD`, `SUB`, `MUL`)
-    so `EMBEDDING_LOOKUP`, `CONV_2D`, `FULLY_CONNECTED`, or `CUSTOM` weights are never altered.
+    Restricted strictly to constants whose consumers are ALL in `allowed_consumers` (default
+    elementwise `ADD`, `SUB`, `MUL`; DeepEncoder v1 also enables `BATCH_MATMUL` for the 8
+    `[128, 128, 64]` SAM global rel-pos tables, saving 16.78 MB) so `EMBEDDING_LOOKUP`,
+    `CONV_2D`, `FULLY_CONNECTED`, or `CUSTOM` weights are never altered.
     Also verifies that every converted FP16 value is finite before serializing.
 
     Unlike `CAST(const_fp16)` (which ML Drift GPU rejects because `CAST` requires a runtime input),
     `DEQUANTIZE(const_fp16)` is natively supported and folded by ML Drift Metal & WebGPU delegates,
-    cutting `sam_patch.pos_embed` (`50.33 MB -> 25.17 MB`) and `clip.pos_embed` (`4.20 MB -> 2.10 MB`).
+    cutting `sam_patch.pos_embed` (`50.33 MB -> 25.17 MB`), `SAMGlobalBlock` rel-pos tables
+    (`33.55 MB -> 16.78 MB`), and `clip.pos_embed` (`4.20 MB -> 2.10 MB`).
     """
     model = tfu.read_model(tfu.get_model_content(str(src_tflite)))
     deq_oc = _get_or_add_builtin_opcode(model, tfl_s.BuiltinOperator.DEQUANTIZE)
@@ -148,7 +161,7 @@ def compress_large_fp32_constants_to_fp16_dequant(
                 if ti < 0 or ti in seen_const or ti in sg_outputs:
                     continue
                 consumers = consumers_by_tensor.get(ti, [])
-                if not consumers or not all(bc in _FP16_DEQUANT_ALLOWED_CONSUMERS for bc in consumers):
+                if not consumers or not all(bc in allowed_consumers for bc in consumers):
                     continue
                 t = sg.tensors[ti]
                 if t.type != tfl_s.TensorType.FLOAT32 or t.buffer <= 0:
@@ -339,7 +352,12 @@ def export_vision_encoder_standalone(
         cur_p = q_p
         if compress_pos_embed:
             c_p = work_dir / "vision_w_fp16_pos16.tflite"
-            c_info = compress_large_fp32_constants_to_fp16_dequant(cur_p, c_p, min_bytes=1_000_000)
+            c_info = compress_large_fp32_constants_to_fp16_dequant(
+                cur_p,
+                c_p,
+                min_bytes=1_000_000,
+                allowed_consumers=_FP16_DEQUANT_ALLOWED_CONSUMERS_V1,
+            )
             info["pos_embed_compression"] = c_info
             cur_p = c_p
     elif weight_precision != "fp32":

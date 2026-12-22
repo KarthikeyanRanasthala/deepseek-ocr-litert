@@ -137,7 +137,7 @@ uv run python scripts/build_unlimited_svg.py \
 ```sh
 uv run pytest -ra
 ```
-*(76 tests collected: clean-clone unit, parity, preset/buffer-audit, upstream-patch, SVG validation, and letterbox visual-eval tests run immediately with zero downloaded weights; artifact-gated release checks in `test_presets_and_buffers.py`, `test_vision_encoder.py`, `test_repair_rope_gpu.py`, `test_moe_spike.py`, and `test_release_reliability.py` automatically skip when local `.litertlm` / checkpoint files are absent and execute once built.)*
+*(88 tests collected: clean-clone unit, parity, preset/buffer-audit, upstream-patch, SVG validation, letterbox visual-eval, and DeepEncoderV2 adaptive-RMSNorm / normalizer / prompt tests run immediately with zero downloaded weights; artifact-gated release checks in `test_presets_and_buffers.py`, `test_vision_encoder.py`, `test_deepencoder_v2.py`, `test_repair_rope_gpu.py`, `test_moe_spike.py`, and `test_release_reliability.py` automatically skip when local `.litertlm` / checkpoint files are absent and execute once built.)*
 
 ---
 
@@ -154,8 +154,8 @@ Verified directly against Baidu's PyTorch reference (`modeling_unlimitedsvg.py`,
 
 ## Repository Layout & Documentation
 
-- `src/deepseek_ocr_litert/` — Reusable architecture modules: `config.py`, `moe_implementations.py`, `sparse_decoder.py`, `vision_encoder.py`, `vision_export.py`, `litert_runner.py`, `parity.py`, `svg_validation.py`, `visual_eval.py`.
-- `scripts/` — End-to-end preset builder (`build_unlimited_svg.py`), decoder builder (`build_sparse_decoder.py`), M1 RoPE repair (`repair_rope_gpu.py`), 50-image dataset fetcher (`fetch_bench_50.py`), physical device runners (`run_ios_device_bench.sh`, `run_android_device_bench.sh`), browser smoke test (`smoke_test_browser_demo.mjs`), aligned rescorer (`rescore_all_saved_svgs.py`), and 50-image adaptive benchmark suite (`benchmark_50img_longctx.py`).
+- `src/deepseek_ocr_litert/` — Reusable architecture modules: `config.py`, `moe_implementations.py`, `sparse_decoder.py`, `vision_encoder.py`, `vision_encoder_v2.py`, `vision_export.py`, `litert_runner.py`, `parity.py`, `svg_validation.py`, `visual_eval.py`.
+- `scripts/` — End-to-end preset builders (`build_unlimited_svg.py`, `build_deepseek_ocr2.py`), decoder builder (`build_sparse_decoder.py`), M1 RoPE repair (`repair_rope_gpu.py`), 50-image dataset fetcher (`fetch_bench_50.py`), physical device runners (`run_ios_device_bench.sh`, `run_android_device_bench.sh`), browser smoke tests (`smoke_test_browser_demo.mjs`, `smoke_test_ocr2_browser_demo.mjs`), aligned rescorer (`rescore_all_saved_svgs.py`), OCR-2 benchmark suite (`benchmark_deepseek_ocr2.py`), and 50-image adaptive benchmark suite (`benchmark_50img_longctx.py`).
 - `benchmarks/` — Committed machine-independent 50-image SHA-256 manifest ([unlimited_svg_bench_50_manifest.json](benchmarks/unlimited_svg_bench_50_manifest.json)).
 - `examples/` — Minimal official-SDK integrations: [generate_svg.py](examples/generate_svg.py), [run_ocr2.py](examples/run_ocr2.py), [browser/](examples/browser/), [browser-ocr2/](examples/browser-ocr2/), [ios/](examples/ios/), [android/](examples/android/).
 - `tests/` — Automated numerical parity, `<= 96 MiB` preset buffer audit, vision export, sparse decoder, SVG quality, aligned visual evaluation, RoPE repair, and multi-turn reliability suites (`uv run pytest -ra`).

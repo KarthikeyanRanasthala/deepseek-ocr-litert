@@ -10,6 +10,7 @@ license: apache-2.0
 short_description: In-browser document OCR with LiteRT-LM on WebGPU
 models:
   - karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-LM
+  - deepseek-ai/DeepSeek-OCR-2
 tags:
   - webgpu
   - litert-lm

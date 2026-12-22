@@ -451,3 +451,23 @@ def test_standalone_litertlm_section_precision_and_context_invariants(path_str: 
     assert int(sections["tf_lite_vision_encoder"]["size"]) <= 845_000_000
     assert "tf_lite_vision_adapter" in sections
     assert "tf_lite_embedder" in sections
+
+
+def test_fp16_dequant_consumer_allowlists_preserve_v1_and_v2_sizes() -> None:
+    """DeepEncoder v1 must allow BATCH_MATMUL (8x SAM rel-pos tables, -16.78 MB) while v2 keeps elementwise-only."""
+    from litert_lm_builder import tflite_schema_py_generated as tfl_s
+    from deepseek_ocr_litert.vision_export import (
+        _FP16_DEQUANT_ALLOWED_CONSUMERS,
+        _FP16_DEQUANT_ALLOWED_CONSUMERS_V1,
+    )
+
+    forbidden = {
+        tfl_s.BuiltinOperator.EMBEDDING_LOOKUP,
+        tfl_s.BuiltinOperator.CONV_2D,
+        tfl_s.BuiltinOperator.FULLY_CONNECTED,
+        tfl_s.BuiltinOperator.CUSTOM,
+    }
+    assert tfl_s.BuiltinOperator.BATCH_MATMUL in _FP16_DEQUANT_ALLOWED_CONSUMERS_V1
+    assert tfl_s.BuiltinOperator.BATCH_MATMUL not in _FP16_DEQUANT_ALLOWED_CONSUMERS
+    assert forbidden.isdisjoint(_FP16_DEQUANT_ALLOWED_CONSUMERS_V1)
+    assert forbidden.isdisjoint(_FP16_DEQUANT_ALLOWED_CONSUMERS)

@@ -58,7 +58,7 @@ from deepseek_ocr_litert.vision_export import (
     write_unlimited_svg_llm_metadata,
 )
 
-EXPORTER_CACHE_VER = "v1"
+EXPORTER_CACHE_VER = "v2"
 MAX_BUFFER_128MIB_BYTES = 128 * 1024 * 1024
 MAX_SEQ_LEN_128MIB = 26214  # [1, 10, C, 128] FP32 KV cache <= 128 MiB -> C <= 26,214
 
