@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="description" content="Turn document images into Markdown entirely in your browser with DeepSeek-OCR-2 on LiteRT-LM and WebGPU." />
+  <title>DeepSeek-OCR-2 · LiteRT-LM WebGPU</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231d4ed8'/%3E%3Cpath d='M7 11V7h4M21 7h4v4M25 21v4h-4M11 25H7v-4M11 13h10M11 16h10M11 19h6' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/src/styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="title-row">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="7" fill="#1d4ed8" />
+        <path d="M7 11V7h4M21 7h4v4M25 21v4h-4M11 25H7v-4M11 13h10M11 16h10M11 19h6" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+      <h1>DeepSeek-OCR-2 · LiteRT-LM WebGPU</h1>
+      <span id="gpuBadge" class="gpu-badge" data-state="checking" role="status">Checking WebGPU…</span>
+    </div>
+    <p class="subtitle">Turn a document image into Markdown on your own GPU. Images never leave this browser.</p>
+    <nav class="links" aria-label="Project links">
+      <a href="https://huggingface.co/karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-LM" target="_blank" rel="noopener">Model files</a>
+      <a href="https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://huggingface.co/deepseek-ai/DeepSeek-OCR-2" target="_blank" rel="noopener">DeepSeek base model</a>
+    </nav>
+  </header>
+
+  <aside id="scopeBanner" class="banner" aria-label="Model scope">
+    <p>
+      <strong>One view per page.</strong>
+      The model reads the whole image once at 1024 × 1024 (257 vision tokens). It doesn't include upstream's
+      <code>crop_mode=True</code> dynamic crops, so it can miss small print on dense pages. Details are in the
+      <a href="https://huggingface.co/karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-LM" target="_blank" rel="noopener">model repo</a> and the
+      <a href="https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert" target="_blank" rel="noopener">source repo</a>.
+    </p>
+  </aside>
+
+  <aside id="deviceBanner" class="banner banner-warn" aria-label="Hardware requirements" hidden>
+    <p>
+      <strong>This demo is built for desktop.</strong>
+      <span id="deviceBannerReason"></span>
+      It needs Chrome or Edge with WebGPU, a 2.8 GB download, and 16 GB of RAM or more.
+      Mobile browsers are untested and may run out of memory.
+    </p>
+    <button id="dismissBanner" type="button" class="btn">Dismiss</button>
+  </aside>
+
+  <main>
+    <section class="card" aria-labelledby="modelHeading">
+      <div class="card-head">
+        <h2 id="modelHeading">Model</h2>
+        <button id="clearCacheBtn" type="button" class="btn btn-quiet" disabled>Clear cache</button>
+      </div>
+
+      <div id="presets" class="presets" role="radiogroup" aria-labelledby="modelHeading"></div>
+
+      <details id="customDrawer" class="drawer">
+        <summary>Local <code>.litertlm</code> file or custom URL</summary>
+        <div class="drawer-body">
+          <label class="field">
+            <span>Local file (used instead of the URL)</span>
+            <input id="modelFile" type="file" accept=".litertlm" />
+          </label>
+          <label class="field">
+            <span>Or a model URL</span>
+            <input id="modelUrl" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://…/model.litertlm" />
+          </label>
+          <label class="field">
+            <span>Context length</span>
+            <select id="maxTokens">
+              <option value="8192" selected>8K context</option>
+              <option value="4096">4K context</option>
+            </select>
+          </label>
+          <p class="note">Only all-inline DeepSeek-OCR-2 <code>--preset browser</code> builds load on WebGPU. The context length must match the build.</p>
+        </div>
+      </details>
+
+      <div class="actions">
+        <button id="loadBtn" type="button" class="btn btn-primary">Load Model</button>
+        <button id="cancelLoadBtn" type="button" class="btn" hidden>Cancel Load</button>
+        <p id="loadNote" class="note"></p>
+      </div>
+
+      <div id="loadProgress" class="progress" hidden>
+        <div class="progress-text">
+          <span id="progressStage"></span>
+          <span id="progressNumbers" class="num"></span>
+        </div>
+        <div id="progressTrack" class="progress-track" role="progressbar" aria-label="Model loading progress" aria-valuemin="0" aria-valuemax="100">
+          <div id="progressBar" class="progress-bar"></div>
+        </div>
+      </div>
+    </section>
+
+    <div class="columns">
+      <section class="card" aria-labelledby="inputHeading">
+        <div class="card-head">
+          <h2 id="inputHeading">Document</h2>
+          <span id="inputInfo" class="note num"></span>
+        </div>
+
+        <div id="dropzone" class="dropzone">
+          <input id="imageFile" type="file" accept="image/png,image/jpeg,image/webp" aria-describedby="dropHint" aria-label="Choose a document image" />
+          <img id="inputPreview" alt="Selected document" />
+          <p id="dropHint" class="drop-hint">Drop, paste, or click to choose a PNG, JPEG, or WebP</p>
+        </div>
+
+        <h3 id="examplesHeading">Examples</h3>
+        <div id="examples" class="examples" role="group" aria-labelledby="examplesHeading"></div>
+
+        <div class="controls">
+          <div class="field">
+            <label for="promptMode">Task</label>
+            <select id="promptMode" aria-describedby="promptHint"></select>
+            <p id="promptHint" class="note"></p>
+          </div>
+          <div id="customPromptField" class="field" hidden>
+            <label for="customPrompt">Custom prompt</label>
+            <textarea id="customPrompt" rows="3" maxlength="1000" spellcheck="false" aria-describedby="customPromptTip"></textarea>
+            <p id="customPromptTip" class="note">Start with <code>&lt;|grounding|&gt;</code> to ask for boxes.</p>
+          </div>
+          <div class="slider">
+            <label for="temperature">Temperature</label>
+            <output id="temperatureValue" for="temperature" class="num"></output>
+            <input id="temperature" type="range" min="0" max="0.8" step="0.1" value="0" aria-describedby="temperatureTip" />
+            <p id="temperatureTip" class="note">Keep 0.0 for faithful transcription. Higher values can invent text.</p>
+          </div>
+          <div class="slider">
+            <label for="maxOutput">Max output tokens</label>
+            <output id="maxOutputValue" for="maxOutput" class="num"></output>
+            <input id="maxOutput" type="range" min="512" max="7808" step="16" value="7808" />
+          </div>
+        </div>
+
+        <div class="actions">
+          <button id="runBtn" type="button" class="btn btn-primary" disabled>Read Document</button>
+          <button id="cancelBtn" type="button" class="btn" disabled>Cancel</button>
+          <p id="runNote" class="note"></p>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="outputHeading">
+        <div class="card-head">
+          <h2 id="outputHeading">Output</h2>
+        </div>
+
+        <div id="status" class="status" role="status">Load the model to get started. An example document is already selected.</div>
+
+        <div class="tabs" role="tablist" aria-label="Output view">
+          <button id="tab-rendered" type="button" role="tab" aria-controls="panel-rendered" aria-selected="true">Rendered</button>
+          <button id="tab-layout" type="button" role="tab" aria-controls="panel-layout" aria-selected="false" tabindex="-1">Layout</button>
+          <button id="tab-raw" type="button" role="tab" aria-controls="panel-raw" aria-selected="false" tabindex="-1">Raw</button>
+        </div>
+
+        <div id="panel-rendered" role="tabpanel" aria-labelledby="tab-rendered">
+          <p id="renderedEmpty" class="empty">The document text appears here as it is read.</p>
+          <div id="rendered" class="rendered"></div>
+        </div>
+
+        <div id="panel-layout" role="tabpanel" aria-labelledby="tab-layout" hidden>
+          <p id="layoutEmpty" class="empty">Boxes for each block on the page appear here.</p>
+          <div id="layout" class="layout" hidden>
+            <div id="page" class="page">
+              <img id="pageImage" alt="Document that was read" draggable="false" />
+              <div id="boxes" class="boxes" aria-hidden="true"></div>
+            </div>
+            <ol id="regions" class="regions" aria-label="Regions found on the page"></ol>
+          </div>
+        </div>
+
+        <div id="panel-raw" role="tabpanel" aria-labelledby="tab-raw" hidden>
+          <pre id="rawOutput" tabindex="0" aria-label="Raw model output"></pre>
+        </div>
+
+        <div class="export" role="group" aria-label="Export">
+          <button id="copyMarkdownBtn" type="button" class="btn" disabled>Copy Markdown</button>
+          <button id="copyTextBtn" type="button" class="btn" disabled>Copy Plain Text</button>
+          <button id="downloadBtn" type="button" class="btn" disabled>Download .md</button>
+        </div>
+
+        <div id="metrics" class="metrics" aria-label="Run metrics"></div>
+      </section>
+    </div>
+  </main>
+
+  <footer>
+    Runs Google's <a href="https://github.com/google-ai-edge/LiteRT-LM" target="_blank" rel="noopener"><code>@litert-lm/core</code></a> directly.
+    OCR can misread text, so check anything important against the original.
+    Copied and downloaded Markdown is model output without the box tags. It can contain HTML, so sanitize it before publishing it on a page.
+  </footer>
+
+  <noscript><p class="status error">This demo needs JavaScript and WebGPU.</p></noscript>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

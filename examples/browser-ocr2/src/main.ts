@@ -1,0 +1,1045 @@
+/// <reference types="vite/client" />
+/**
+ * DeepSeek-OCR-2 browser app calling Google's official `@litert-lm/core` WebGPU
+ * API directly — zero custom inference SDK or wrapper.
+ *
+ * Requires an all-inline browser preset artifact (`--preset browser`); see
+ * `config.ts` for the published one.
+ */
+
+import {
+  Backend,
+  Engine,
+  loadLiteRtLm,
+  type ModelLoadProgress,
+  type ModelSource,
+  SamplerType,
+  WebGpuDeviceLostError,
+} from '@litert-lm/core';
+import { getDefaultModelCache } from '@litert-lm/core/model-cache';
+import {
+  CUSTOM_PRESET_ID,
+  CUSTOM_PROMPT_ID,
+  EXAMPLE_IMAGES,
+  LOCAL_MODEL_PATH,
+  MODEL_PRESETS,
+  PROMPT_MODES,
+} from './config';
+import { type OutputSummary, resetOutput, setPageSize, showOutput } from './output';
+import { preprocessImageForOcr2 } from './preprocess';
+
+type AppState = 'idle' | 'loading' | 'running';
+type Tone = 'info' | 'ok' | 'warn' | 'error';
+type Conversation = Awaited<ReturnType<Engine['createConversation']>>;
+
+interface WebGpuNavigator extends Navigator {
+  gpu?: {
+    requestAdapter(): Promise<{ features: ReadonlySet<string> } | null>;
+  };
+  deviceMemory?: number;
+}
+
+interface ModelRequest {
+  id: string;
+  label: string;
+  model: string | ModelSource | File;
+  maxNumTokens: number;
+}
+
+// Lets the Playwright smoke test push hostile output through the real views.
+(globalThis as Record<string, unknown>).__deepseekOcr2ShowOutput = showOutput;
+
+/** Context reserved for the 257-token image and a built-in prompt, plus headroom. */
+const PROMPT_TOKEN_RESERVE = 384;
+const NARROW_LAYOUT = '(max-width: 859px)';
+
+function byId<T extends HTMLElement>(id: string): T {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`Missing #${id}`);
+  return el as T;
+}
+
+const gpuBadge = byId('gpuBadge');
+const deviceBanner = byId('deviceBanner');
+const presetsEl = byId('presets');
+const clearCacheBtn = byId<HTMLButtonElement>('clearCacheBtn');
+const customDrawer = byId<HTMLDetailsElement>('customDrawer');
+const modelUrlInput = byId<HTMLInputElement>('modelUrl');
+const modelFileInput = byId<HTMLInputElement>('modelFile');
+const maxTokensSelect = byId<HTMLSelectElement>('maxTokens');
+const loadBtn = byId<HTMLButtonElement>('loadBtn');
+const cancelLoadBtn = byId<HTMLButtonElement>('cancelLoadBtn');
+const loadNote = byId('loadNote');
+const progressEl = byId('loadProgress');
+const progressStage = byId('progressStage');
+const progressNumbers = byId('progressNumbers');
+const progressTrack = byId('progressTrack');
+const progressBar = byId('progressBar');
+const dropzone = byId('dropzone');
+const imageInput = byId<HTMLInputElement>('imageFile');
+const inputPreviewImg = byId<HTMLImageElement>('inputPreview');
+const inputInfo = byId('inputInfo');
+const examplesEl = byId('examples');
+const promptModeSelect = byId<HTMLSelectElement>('promptMode');
+const promptHint = byId('promptHint');
+const customPromptField = byId('customPromptField');
+const customPromptInput = byId<HTMLTextAreaElement>('customPrompt');
+const temperatureInput = byId<HTMLInputElement>('temperature');
+const temperatureValue = byId('temperatureValue');
+const maxOutputInput = byId<HTMLInputElement>('maxOutput');
+const maxOutputValue = byId('maxOutputValue');
+const runBtn = byId<HTMLButtonElement>('runBtn');
+const cancelBtn = byId<HTMLButtonElement>('cancelBtn');
+const runNote = byId('runNote');
+const copyMarkdownBtn = byId<HTMLButtonElement>('copyMarkdownBtn');
+const copyTextBtn = byId<HTMLButtonElement>('copyTextBtn');
+const downloadBtn = byId<HTMLButtonElement>('downloadBtn');
+const statusEl = byId('status');
+const metricsEl = byId('metrics');
+
+const nav = navigator as WebGpuNavigator;
+const presetRadios = new Map<string, HTMLInputElement>();
+const cachedBadges = new Map<string, HTMLElement>();
+const exampleButtons = new Map<string, HTMLButtonElement>();
+
+let appState: AppState = 'idle';
+let engine: Engine | null = null;
+let wasmLoaded = false;
+let loadedModel: { id: string; label: string; maxNumTokens: number; initSec: number } | null = null;
+let loadAbort: AbortController | null = null;
+let activeConversation: Conversation | null = null;
+let wasCancelled = false;
+let selectedPresetId = MODEL_PRESETS[0].id;
+let selectedImage: { blob: Blob; name: string } | null = null;
+let imageSelectionId = 0;
+let cachedModelCount = 0;
+let clearCacheArmed: number | null = null;
+let lastPresetPrompt = PROMPT_MODES[0].prompt;
+let finalOutput: OutputSummary | null = null;
+let finalDownloadName = 'document.md';
+
+// ---------------------------------------------------------------------------
+// Formatting and status
+// ---------------------------------------------------------------------------
+
+const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+const seconds = (ms: number): string => `${(ms / 1000).toFixed(2)}s`;
+const megabytes = (bytes: number): string =>
+  Math.round(bytes / 1e6).toLocaleString('en-US');
+
+function formatBytes(bytes: number): string {
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(2)} GB`;
+  if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(1)} MB`;
+  return `${(bytes / 1e3).toFixed(1)} KB`;
+}
+
+function setStatus(msg: string, tone: Tone = 'info'): void {
+  statusEl.textContent = msg;
+  statusEl.className = tone === 'info' ? 'status' : `status ${tone}`;
+}
+
+function setLoadNote(msg: string, tone: Tone = 'info'): void {
+  loadNote.textContent = msg;
+  loadNote.className = tone === 'info' ? 'note' : `note ${tone}`;
+}
+
+function renderMetrics(items: ReadonlyArray<readonly [label: string, value: string]>): void {
+  metricsEl.replaceChildren(
+    ...items.flatMap(([label, value], i) => {
+      const metric = document.createElement('span');
+      metric.className = 'metric';
+      const strong = document.createElement('b');
+      strong.textContent = value;
+      metric.append(`${label}: `, strong);
+      if (i === 0) return [metric];
+      const sep = document.createElement('span');
+      sep.className = 'metric-sep';
+      sep.textContent = ' | ';
+      return [sep, metric];
+    }),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// State machine: every load and run starts from `idle` and returns to it
+// ---------------------------------------------------------------------------
+
+function maxOutputCap(): number {
+  const ctx = loadedModel?.maxNumTokens ?? selectedMaxNumTokens();
+  const custom = promptModeSelect.value === CUSTOM_PROMPT_ID ? customPromptInput.value : '';
+  // A token is at least one byte, so the byte length is a safe upper bound.
+  const customTokens = new TextEncoder().encode(custom).length;
+  return Math.max(512, Math.floor((ctx - PROMPT_TOKEN_RESERVE - customTokens) / 16) * 16);
+}
+
+function syncUiState(): void {
+  const idle = appState === 'idle';
+  const running = appState === 'running';
+
+  for (const radio of presetRadios.values()) radio.disabled = !idle;
+  modelUrlInput.disabled = !idle;
+  modelFileInput.disabled = !idle;
+  maxTokensSelect.disabled = !idle;
+  clearCacheBtn.disabled = !idle || cachedModelCount === 0;
+
+  loadBtn.disabled = !idle;
+  loadBtn.textContent =
+    appState === 'loading'
+      ? 'Loading…'
+      : !loadedModel
+        ? 'Load Model'
+        : loadedModel.id === selectedPresetId
+          ? 'Reload Model'
+          : 'Switch Model';
+  cancelLoadBtn.hidden = appState !== 'loading';
+
+  // Choosing the next image while a multi-GB model downloads is fine.
+  imageInput.disabled = running;
+  for (const button of exampleButtons.values()) button.disabled = running;
+  promptModeSelect.disabled = running;
+  customPromptInput.disabled = running;
+  temperatureInput.disabled = running;
+  maxOutputInput.disabled = running;
+
+  const cap = maxOutputCap();
+  if (Number(maxOutputInput.max) !== cap) {
+    const wasAtCap = maxOutputInput.value === maxOutputInput.max;
+    maxOutputInput.max = String(cap);
+    if (wasAtCap) maxOutputInput.value = String(cap);
+  }
+  maxOutputValue.textContent = Number(maxOutputInput.value).toLocaleString('en-US');
+
+  runBtn.disabled = !idle || !engine || !selectedImage || !selectedPrompt();
+  runBtn.textContent = running ? 'Reading…' : 'Read Document';
+  cancelBtn.disabled = !running || wasCancelled;
+  if (!running) {
+    runNote.textContent = !engine
+      ? 'Load the model first.'
+      : selectedPrompt()
+        ? ''
+        : 'Enter a custom prompt.';
+  }
+  for (const button of [copyMarkdownBtn, copyTextBtn, downloadBtn]) {
+    button.disabled = !idle || !finalOutput;
+  }
+}
+
+function setAppState(next: AppState): void {
+  appState = next;
+  syncUiState();
+}
+
+async function disposeEngine(): Promise<void> {
+  const old = engine;
+  engine = null;
+  loadedModel = null;
+  try {
+    await old?.close();
+  } catch (err) {
+    // Closing can fail after the GPU device is lost; the engine is dropped either way.
+    console.warn('Failed to close the previous engine', err);
+  }
+}
+
+/** Returns the message to show, dropping the engine first if its GPU device is gone. */
+async function describeFailure(prefix: string, err: unknown): Promise<string> {
+  if (err instanceof WebGpuDeviceLostError) {
+    await disposeEngine();
+    return (
+      `The WebGPU device was lost (${err.reason}), usually because the GPU ran out of memory. ` +
+      'Click Load Model to try again. If it keeps happening, close other tabs and apps, or reload the page.'
+    );
+  }
+  return `${prefix}: ${errorText(err)}`;
+}
+
+// ---------------------------------------------------------------------------
+// Model selection and cache
+// ---------------------------------------------------------------------------
+
+function selectedMaxNumTokens(): number {
+  const preset = MODEL_PRESETS.find((p) => p.id === selectedPresetId);
+  return preset?.maxNumTokens ?? (Number(maxTokensSelect.value) || 8192);
+}
+
+function selectPreset(id: string): void {
+  selectedPresetId = id;
+  const radio = presetRadios.get(id);
+  if (radio) radio.checked = true;
+  customDrawer.open = id === CUSTOM_PRESET_ID;
+  syncUiState();
+}
+
+function buildPresetPicker(): void {
+  const options = [
+    ...MODEL_PRESETS.map((p) => ({
+      id: p.id,
+      label: p.label,
+      size: `${p.tag} · ${formatBytes(p.size)}`,
+      detail: p.detail,
+    })),
+    {
+      id: CUSTOM_PRESET_ID,
+      label: 'Your own build',
+      size: 'Local file or URL',
+      detail: 'A browser-preset .litertlm of this model',
+    },
+  ];
+  for (const option of options) {
+    const card = document.createElement('label');
+    card.className = 'preset';
+
+    const radio = document.createElement('input');
+    radio.type = 'radio';
+    radio.name = 'preset';
+    radio.value = option.id;
+    radio.addEventListener('change', () => selectPreset(option.id));
+
+    const name = document.createElement('span');
+    name.className = 'preset-name';
+    const badge = document.createElement('span');
+    badge.className = 'preset-badge';
+    badge.textContent = 'Cached';
+    badge.hidden = true;
+    name.append(option.label, badge);
+
+    const size = document.createElement('span');
+    size.className = 'preset-size';
+    size.textContent = option.size;
+    const detail = document.createElement('span');
+    detail.className = 'note';
+    detail.textContent = option.detail;
+
+    card.append(radio, name, size, detail);
+    presetsEl.append(card);
+    presetRadios.set(option.id, radio);
+    cachedBadges.set(option.id, badge);
+  }
+}
+
+function resolveModelRequest(): ModelRequest {
+  const maxNumTokens = selectedMaxNumTokens();
+  const preset = MODEL_PRESETS.find((p) => p.id === selectedPresetId);
+  if (preset) {
+    const { id, label, url, sha256, size } = preset;
+    return { id, label, model: { url, sha256, size }, maxNumTokens };
+  }
+  const model = modelFileInput.files?.[0] ?? modelUrlInput.value.trim();
+  if (!model) {
+    throw new Error('Choose a local .litertlm file or enter a model URL.');
+  }
+  return { id: CUSTOM_PRESET_ID, label: 'custom model', model, maxNumTokens };
+}
+
+/** Updates the Cached badges and returns the cache keys, or null if caching is unavailable. */
+async function refreshCacheState(): Promise<Set<string> | null> {
+  let keys: Set<string> | null = null;
+  try {
+    const models = await getDefaultModelCache()?.list();
+    if (models) keys = new Set(models.map((m) => m.key));
+  } catch (err) {
+    console.warn('Failed to list cached models', err);
+  }
+  cachedModelCount = keys?.size ?? 0;
+  for (const preset of MODEL_PRESETS) {
+    const badge = cachedBadges.get(preset.id);
+    if (badge) badge.hidden = !keys?.has(preset.sha256);
+  }
+  syncUiState();
+  return keys;
+}
+
+function disarmClearCache(): void {
+  if (clearCacheArmed !== null) window.clearTimeout(clearCacheArmed);
+  clearCacheArmed = null;
+  clearCacheBtn.textContent = 'Clear cache';
+}
+
+// Two clicks instead of confirm(): browsers block dialogs in cross-origin iframes
+// such as the one huggingface.co/spaces embeds this page in.
+clearCacheBtn.addEventListener('click', async () => {
+  if (appState !== 'idle') return;
+  if (clearCacheArmed === null) {
+    clearCacheBtn.textContent = `Delete ${cachedModelCount} cached model${cachedModelCount === 1 ? '' : 's'}?`;
+    clearCacheArmed = window.setTimeout(disarmClearCache, 4000);
+    return;
+  }
+  disarmClearCache();
+  clearCacheBtn.disabled = true;
+  try {
+    await getDefaultModelCache()?.clear();
+    setLoadNote('Cache cleared. The next load downloads the model again.');
+  } catch (err) {
+    setLoadNote(`Could not clear the cache: ${errorText(err)}`, 'error');
+  }
+  await refreshCacheState();
+});
+
+customDrawer.addEventListener('toggle', () => {
+  if (appState !== 'idle') return;
+  if (customDrawer.open && selectedPresetId !== CUSTOM_PRESET_ID) selectPreset(CUSTOM_PRESET_ID);
+});
+modelUrlInput.addEventListener('input', () => {
+  // A picked file wins over the URL, so typing a URL has to drop it.
+  modelFileInput.value = '';
+});
+maxTokensSelect.addEventListener('change', syncUiState);
+
+// ---------------------------------------------------------------------------
+// Model loading
+// ---------------------------------------------------------------------------
+
+/** Renders load progress on a timer; the runtime reports it every 16 KB. */
+function trackLoadProgress(isLocalFile: boolean): {
+  update: (p: ModelLoadProgress) => void;
+  setStage: (stage: string) => void;
+  sawNetwork: () => boolean;
+  stop: () => void;
+} {
+  const canCache = getDefaultModelCache() !== undefined;
+  const samples: Array<{ t: number; bytes: number }> = [];
+  let latest: ModelLoadProgress | null = null;
+  let stage = '';
+  let sawNetwork = false;
+
+  // Cached reads skip padding between sections, so they end just short of 100%.
+  const isFullyRead = ({ loadedBytes, totalBytes }: ModelLoadProgress): boolean =>
+    totalBytes !== undefined && loadedBytes >= totalBytes * 0.999;
+
+  const show = (text: string, numbers = '', fraction: number | null = null): void => {
+    progressStage.textContent = text;
+    progressNumbers.textContent = numbers;
+    progressEl.toggleAttribute('data-indeterminate', fraction === null);
+    if (fraction === null) {
+      progressBar.style.width = '';
+      progressTrack.removeAttribute('aria-valuenow');
+    } else {
+      const percent = Math.min(100, fraction * 100);
+      progressBar.style.width = `${percent}%`;
+      progressTrack.setAttribute('aria-valuenow', percent.toFixed(0));
+    }
+  };
+
+  const render = (): void => {
+    if (loadAbort?.signal.aborted) return show('Cancelling…');
+    if (!latest) return show(stage);
+    const { source, loadedBytes, totalBytes } = latest;
+    if (isFullyRead(latest)) return show('Compiling WebGPU shaders…');
+    const now = performance.now();
+    samples.push({ t: now, bytes: loadedBytes });
+    while (samples.length > 2 && now - samples[0].t > 3000) samples.shift();
+    const elapsed = (now - samples[0].t) / 1000;
+    const speed = elapsed > 0.3 ? (loadedBytes - samples[0].bytes) / 1e6 / elapsed : null;
+
+    const text =
+      source === 'cache'
+        ? 'Loading from browser cache'
+        : canCache
+          ? 'Downloading once · cached in browser'
+          : 'Downloading · this browser does not cache models';
+    const parts = [
+      totalBytes
+        ? `${megabytes(loadedBytes)} / ${megabytes(totalBytes)} MB · ${((loadedBytes / totalBytes) * 100).toFixed(0)}%`
+        : `${megabytes(loadedBytes)} MB`,
+    ];
+    if (speed !== null) parts.push(`${speed.toFixed(1)} MB/s`);
+    show(text, parts.join(' · '), totalBytes ? loadedBytes / totalBytes : null);
+  };
+
+  progressEl.hidden = false;
+  const timer = window.setInterval(render, 150);
+  return {
+    update: (p) => {
+      const wasFullyRead = latest !== null && isFullyRead(latest);
+      latest = p;
+      if (p.source === 'network') sawNetwork = true;
+      // Compiling can block the main thread right away, before the timer fires again.
+      if (!wasFullyRead && isFullyRead(p)) render();
+    },
+    setStage: (next) => {
+      stage = isLocalFile && next === 'model' ? 'Reading the local file and compiling shaders…' : next;
+      if (stage === 'model') stage = 'Opening the model…';
+      render();
+    },
+    sawNetwork: () => sawNetwork,
+    stop: () => {
+      window.clearInterval(timer);
+      progressEl.hidden = true;
+    },
+  };
+}
+
+async function loadModel(): Promise<void> {
+  if (appState !== 'idle') return;
+  let request: ModelRequest;
+  try {
+    request = resolveModelRequest();
+  } catch (err) {
+    setLoadNote(errorText(err), 'error');
+    setStatus(errorText(err), 'error');
+    return;
+  }
+
+  const abort = new AbortController();
+  loadAbort = abort;
+  cancelLoadBtn.disabled = false;
+  setLoadNote('');
+  setAppState('loading');
+  const progress = trackLoadProgress(request.model instanceof File);
+  let loaded = false;
+
+  try {
+    setStatus(`Loading ${request.label}…`);
+    progress.setStage('Checking WebGPU…');
+    if (!nav.gpu) {
+      throw new Error('WebGPU is not available in this browser. Use desktop Chrome or Edge.');
+    }
+    const adapter = await nav.gpu.requestAdapter();
+    if (!adapter) throw new Error('No WebGPU adapter is available in this browser.');
+    const f16Warning = adapter.features.has('shader-f16')
+      ? ''
+      : ' This GPU does not support shader-f16, so reading may fail or run slowly.';
+
+    // Two loaded engines would not fit in memory, so the old one goes first.
+    await disposeEngine();
+
+    const t0 = performance.now();
+    if (!wasmLoaded) {
+      progress.setStage('Loading the LiteRT-LM runtime…');
+      await loadLiteRtLm(new URL(`${import.meta.env.BASE_URL}wasm/`, document.baseURI).href);
+      wasmLoaded = true;
+    }
+
+    progress.setStage('model');
+    // Precision is left to the model metadata on purpose: the decoder must stay
+    // FP32, and passing `activationDataType` here would override that.
+    engine = await Engine.create({
+      model: request.model,
+      backend: Backend.GPU,
+      visionBackend: Backend.GPU,
+      maxNumTokens: request.maxNumTokens,
+      maxNumImages: 1,
+      benchmarkEnabled: true,
+      signal: abort.signal,
+      onModelLoadProgress: progress.update,
+    });
+    loaded = true;
+    const initSec = (performance.now() - t0) / 1000;
+    loadedModel = {
+      id: request.id,
+      label: request.label,
+      maxNumTokens: request.maxNumTokens,
+      initSec,
+    };
+    setStatus(
+      `Engine ready on WebGPU in ${initSec.toFixed(2)}s (ctx=${request.maxNumTokens}).${f16Warning}`,
+      f16Warning ? 'warn' : 'ok',
+    );
+    setLoadNote(`Loaded: ${request.label}`);
+    renderMetrics([
+      ['Init', `${initSec.toFixed(2)}s`],
+      ['Context', request.maxNumTokens.toLocaleString('en-US')],
+    ]);
+  } catch (err) {
+    if (abort.signal.aborted) {
+      setStatus('Model load cancelled.');
+      setLoadNote('Load cancelled.');
+    } else {
+      const message = await describeFailure('Load failed', err);
+      setStatus(message, 'error');
+      setLoadNote(message, 'error');
+    }
+  } finally {
+    progress.stop();
+    loadAbort = null;
+    setAppState('idle');
+  }
+
+  const cachedKeys = await refreshCacheState();
+  const { model } = request;
+  if (loaded && cachedKeys && progress.sawNetwork() && typeof model === 'object' && 'sha256' in model) {
+    if (model.sha256 && !cachedKeys.has(model.sha256)) {
+      setLoadNote(
+        `Loaded: ${request.label}. The browser could not cache it (private window or low disk quota), so the next visit downloads it again.`,
+        'warn',
+      );
+    }
+  }
+}
+
+loadBtn.addEventListener('click', () => void loadModel());
+
+cancelLoadBtn.addEventListener('click', () => {
+  if (appState !== 'loading' || !loadAbort) return;
+  cancelLoadBtn.disabled = true;
+  setStatus('Cancelling the model load…');
+  loadAbort.abort();
+});
+
+// ---------------------------------------------------------------------------
+// Input image
+// ---------------------------------------------------------------------------
+
+/** Points `img` at `blob`, revoking the object URL it showed before. */
+function showBlob(img: HTMLImageElement, blob: Blob | null): void {
+  const previous = img.src;
+  if (blob) img.src = URL.createObjectURL(blob);
+  else img.removeAttribute('src');
+  if (previous.startsWith('blob:')) URL.revokeObjectURL(previous);
+}
+
+async function selectImage(
+  source: Blob | Promise<Blob>,
+  name: string,
+  exampleFile: string | null = null,
+): Promise<void> {
+  if (appState === 'running') return;
+  const selectionId = ++imageSelectionId;
+  // Generate stays off until the new image is known to decode.
+  selectedImage = null;
+  syncUiState();
+  for (const [file, button] of exampleButtons) {
+    button.setAttribute('aria-pressed', String(file === exampleFile));
+  }
+  try {
+    const blob = await source;
+    const bitmap = await createImageBitmap(blob);
+    const { width, height } = bitmap;
+    bitmap.close();
+    if (selectionId !== imageSelectionId) return;
+    selectedImage = { blob, name };
+    showBlob(inputPreviewImg, blob);
+    inputInfo.textContent = `${width} × ${height} · ${formatBytes(blob.size)}`;
+  } catch (err) {
+    if (selectionId !== imageSelectionId) return;
+    console.warn('Failed to read the selected image', err);
+    showBlob(inputPreviewImg, null);
+    inputInfo.textContent = '';
+    setStatus(`Could not read ${name} as an image. Use a PNG, JPEG, or WebP file. Export PDF pages as images first.`, 'error');
+  }
+  syncUiState();
+}
+
+async function fetchExample(file: string): Promise<Blob> {
+  const response = await fetch(new URL(`examples/${file}`, document.baseURI));
+  if (!response.ok) throw new Error(`HTTP ${response.status} for ${file}`);
+  return response.blob();
+}
+
+function buildExampleGallery(): void {
+  for (const example of EXAMPLE_IMAGES) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'example';
+    button.title = example.hint;
+    button.setAttribute('aria-pressed', 'false');
+    const img = document.createElement('img');
+    img.src = new URL(`examples/${example.file}`, document.baseURI).href;
+    img.alt = '';
+    img.loading = 'lazy';
+    button.append(img, example.label);
+    button.addEventListener('click', () => {
+      void selectImage(fetchExample(example.file), example.file, example.file);
+    });
+    examplesEl.append(button);
+    exampleButtons.set(example.file, button);
+  }
+}
+
+imageInput.addEventListener('change', () => {
+  const file = imageInput.files?.[0];
+  // Reset so that choosing the same file again still fires `change`.
+  imageInput.value = '';
+  if (file) void selectImage(file, file.name);
+});
+
+// Drops are handled page-wide so that a near miss doesn't navigate to the file.
+window.addEventListener('dragover', (event) => {
+  event.preventDefault();
+  dropzone.classList.add('dragging');
+});
+window.addEventListener('dragleave', (event) => {
+  if (!event.relatedTarget) dropzone.classList.remove('dragging');
+});
+window.addEventListener('drop', (event) => {
+  event.preventDefault();
+  dropzone.classList.remove('dragging');
+  const file = event.dataTransfer?.files[0];
+  if (file) void selectImage(file, file.name);
+});
+document.addEventListener('paste', (event) => {
+  const file = Array.from(event.clipboardData?.files ?? []).find((f) =>
+    f.type.startsWith('image/'),
+  );
+  if (!file) return;
+  event.preventDefault();
+  void selectImage(file, file.name || 'pasted-image.png');
+});
+
+temperatureInput.addEventListener('input', renderTemperature);
+maxOutputInput.addEventListener('input', syncUiState);
+
+// ---------------------------------------------------------------------------
+// Prompt
+// ---------------------------------------------------------------------------
+
+/** The text sent after the image, or an empty string if a custom prompt is missing. */
+function selectedPrompt(): string {
+  const mode = PROMPT_MODES.find((m) => m.id === promptModeSelect.value);
+  if (mode) return mode.prompt;
+  const custom = customPromptInput.value.replaceAll('<image_soft_token>', '').trim();
+  return custom && `\n${custom}`;
+}
+
+function buildPromptPicker(): void {
+  for (const mode of PROMPT_MODES) promptModeSelect.add(new Option(mode.label, mode.id));
+  promptModeSelect.add(new Option('Custom prompt…', CUSTOM_PROMPT_ID));
+}
+
+function renderPromptMode(): void {
+  const mode = PROMPT_MODES.find((m) => m.id === promptModeSelect.value);
+  customPromptField.hidden = mode !== undefined;
+  promptHint.textContent = mode?.hint ?? 'Sent as written, right after the image';
+  syncUiState();
+}
+
+promptModeSelect.addEventListener('change', () => {
+  // Start from the prompt that was selected before, which is easier than a blank box.
+  if (promptModeSelect.value === CUSTOM_PROMPT_ID && !customPromptInput.value) {
+    customPromptInput.value = lastPresetPrompt.trim();
+  }
+  lastPresetPrompt = selectedPrompt() || lastPresetPrompt;
+  renderPromptMode();
+});
+customPromptInput.addEventListener('input', syncUiState);
+
+function renderTemperature(): void {
+  const value = Number(temperatureInput.value);
+  temperatureValue.textContent = value === 0 ? '0.0 (greedy)' : value.toFixed(1);
+}
+
+// ---------------------------------------------------------------------------
+// Generation
+// ---------------------------------------------------------------------------
+
+const countRegions = ({ segments }: OutputSummary): number =>
+  segments.filter(({ region }) => region?.boxes.length).length;
+
+async function runGeneration(): Promise<void> {
+  const prompt = selectedPrompt();
+  if (appState !== 'idle' || !engine || !loadedModel || !selectedImage || !prompt) return;
+
+  // Capture immutable per-run state so UI/model config cannot drift mid-run
+  const runEngine = engine;
+  const { initSec, maxNumTokens } = loadedModel;
+  const image = selectedImage;
+  const temperature = Number(temperatureInput.value);
+  const maxOutputTokens = Math.min(Number(maxOutputInput.value), maxOutputCap());
+
+  wasCancelled = false;
+  finalOutput = null;
+  finalDownloadName = `${image.name.replace(/\.[^.]+$/, '') || 'document'}.md`;
+  resetOutput(image.blob);
+  metricsEl.replaceChildren();
+  setAppState('running');
+
+  const tStart = performance.now();
+  let tFirst: number | null = null;
+  let chunks = 0;
+  let rawText = '';
+  const showWaiting = (): void => {
+    if (wasCancelled || tFirst !== null) return;
+    runNote.textContent = `Reading the page… ${((performance.now() - tStart) / 1000).toFixed(1)}s`;
+  };
+  const waitingTimer = window.setInterval(showWaiting, 100);
+
+  try {
+    setStatus('Preparing the image at 1024 × 1024…');
+    const { blob, transform } = await preprocessImageForOcr2(image.blob);
+    setPageSize(transform);
+    if (wasCancelled) return;
+
+    setStatus(
+      `Reading the page, fitted to ${transform.drawW} × ${transform.drawH} pixels on a 1024 × 1024 canvas…`,
+    );
+    const conv = await runEngine.createConversation({
+      sessionConfig: {
+        maxOutputTokens,
+        // The model metadata sets a GREEDY sampler, and unset fields inherit from
+        // it, so temperature alone changes nothing: the type and k are required.
+        ...(temperature > 0 && {
+          samplerParams: {
+            type: SamplerType.TOP_P,
+            k: 64,
+            p: 0.95,
+            temperature,
+            seed: Math.floor(Math.random() * 0x7fffffff),
+          },
+        }),
+      },
+    });
+
+    const tSend = performance.now();
+    let finishReason: string | null = null;
+    let outputTokens = 0;
+
+    try {
+      if (wasCancelled) return;
+      activeConversation = conv;
+      const reader = conv
+        .sendMessageStream({
+          role: 'user',
+          content: [
+            { type: 'image', data: blob },
+            { type: 'text', text: `<image_soft_token>${prompt}` },
+          ],
+        })
+        .getReader();
+      let nextPreviewAt = 0;
+      try {
+        while (true) {
+          const { value: msg, done } = await reader.read();
+          if (done || !msg) break;
+          if (msg.finish_reason) finishReason = msg.finish_reason;
+          let delta = '';
+          if (Array.isArray(msg.content)) {
+            for (const part of msg.content) {
+              if (part.type === 'text' && part.text) delta += part.text;
+            }
+          } else if (typeof msg.content === 'string') {
+            delta = msg.content;
+          }
+          if (!delta) continue;
+
+          const now = performance.now();
+          tFirst ??= now;
+          rawText += delta;
+          chunks++;
+          if (now < nextPreviewAt || wasCancelled) continue;
+
+          const preview = showOutput(rawText, true);
+          const genSec = Math.max((now - tFirst) / 1000, 1e-3);
+          const rate = ((chunks - 1) / genSec).toFixed(1);
+          runNote.textContent = `Writing… ${rawText.length.toLocaleString('en-US')} characters`;
+          renderMetrics([
+            ['Init', `${initSec.toFixed(2)}s`],
+            ['TTFT', seconds(tFirst - tSend)],
+            ['Wall', seconds(now - tSend)],
+            ['Chunks/s', rate],
+            ['Grounded regions', String(countRegions(preview))],
+            ['Context', maxNumTokens.toLocaleString('en-US')],
+          ]);
+          // Rendering costs more as the output grows; keep it under ~20% of the time.
+          nextPreviewAt = now + Math.max(200, (performance.now() - now) * 5);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+
+      const tEnd = performance.now();
+      try {
+        outputTokens = (await conv.getBenchmarkInfo()).lastDecodeTokenCount;
+      } catch {
+        // Only used to detect the token limit; the chunk count is close enough.
+      }
+      outputTokens ||= chunks;
+      if (wasCancelled) return;
+
+      const output = showOutput(rawText);
+      const regions = countRegions(output);
+      if (output.markdown) finalOutput = output;
+      const genSec = Math.max((tEnd - (tFirst ?? tEnd)) / 1000, 1e-3);
+      renderMetrics([
+        ['Init', `${initSec.toFixed(2)}s`],
+        ['TTFT', seconds((tFirst ?? tEnd) - tSend)],
+        ['Wall', seconds(tEnd - tSend)],
+        ['Chunks/s', (chunks > 1 ? (chunks - 1) / genSec : 0).toFixed(1)],
+        ['Grounded regions', String(regions)],
+        ['Context', maxNumTokens.toLocaleString('en-US')],
+      ]);
+
+      if (outputTokens >= maxOutputTokens - 1) {
+        // The runtime reports `stop` here too, so the token count is the only signal.
+        setStatus(
+          `Stopped at the ${maxOutputTokens.toLocaleString('en-US')}-token limit, so the output is cut off. ` +
+            'If the text repeats itself, crop the image to a smaller area. Otherwise raise Max output tokens.',
+          'warn',
+        );
+      } else if (!output.markdown && !regions) {
+        setStatus('The model returned no text for this image. Try another task or image.', 'warn');
+      } else {
+        const found = [
+          output.markdown && `${output.markdown.length.toLocaleString('en-US')} characters`,
+          regions && `${regions} region${regions === 1 ? '' : 's'}`,
+        ].filter(Boolean);
+        setStatus(`Done (${finishReason ?? 'stop'}): ${found.join(' in ')}.`, 'ok');
+      }
+    } finally {
+      activeConversation = null;
+      try {
+        await conv.close();
+      } catch (err) {
+        // Closing also fails after a device loss; keep the error that caused it.
+        console.warn('Failed to close the conversation', err);
+      }
+    }
+  } catch (err) {
+    // cancel() rejects the pending read; that's reported below, not as a failure.
+    if (!wasCancelled || err instanceof WebGpuDeviceLostError) {
+      wasCancelled = false;
+      setStatus(await describeFailure('Could not read the document', err), 'error');
+    }
+  } finally {
+    window.clearInterval(waitingTimer);
+    if (!finalOutput && rawText) {
+      // Text from a cancelled or failed run can still be copied.
+      const output = showOutput(rawText);
+      if (output.markdown) finalOutput = output;
+    }
+    if (wasCancelled) setStatus('Cancelled. The output is incomplete.');
+    setAppState('idle');
+  }
+}
+
+runBtn.addEventListener('click', () => void runGeneration());
+
+cancelBtn.addEventListener('click', () => {
+  if (appState !== 'running' || wasCancelled) return;
+  wasCancelled = true;
+  cancelBtn.disabled = true;
+  runNote.textContent = 'Cancelling…';
+  setStatus('Cancelling…');
+  activeConversation?.cancel();
+});
+
+// ---------------------------------------------------------------------------
+// Export
+// ---------------------------------------------------------------------------
+
+downloadBtn.addEventListener('click', () => {
+  if (!finalOutput) return;
+  const blob = new Blob([`${finalOutput.markdown}\n`], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = finalDownloadName;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // The async clipboard API can be blocked inside embedding iframes.
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.append(area);
+    area.select();
+    const copied = document.execCommand('copy');
+    area.remove();
+    return copied;
+  }
+}
+
+function wireCopyButton(button: HTMLButtonElement, getText: (output: OutputSummary) => string): void {
+  const label = button.textContent;
+  button.addEventListener('click', async () => {
+    if (!finalOutput) return;
+    button.textContent = (await copyText(getText(finalOutput))) ? 'Copied ✓' : 'Copy failed';
+    setTimeout(() => {
+      button.textContent = label;
+    }, 1500);
+  });
+}
+wireCopyButton(copyMarkdownBtn, (output) => output.markdown);
+wireCopyButton(copyTextBtn, (output) => output.plainText);
+
+// ---------------------------------------------------------------------------
+// Device capability
+// ---------------------------------------------------------------------------
+
+async function showGpuCapability(): Promise<void> {
+  const show = (state: 'ready' | 'warn' | 'unsupported', text: string): void => {
+    gpuBadge.dataset.state = state;
+    gpuBadge.textContent = text;
+  };
+  try {
+    const adapter = await nav.gpu?.requestAdapter();
+    if (!adapter) show('unsupported', 'WebGPU not supported');
+    else if (adapter.features.has('shader-f16')) show('ready', 'WebGPU + FP16 Ready');
+    else show('warn', 'WebGPU without FP16');
+  } catch {
+    show('unsupported', 'WebGPU not supported');
+  }
+}
+
+function showDeviceBanner(): void {
+  const storageKey = 'deepseek-ocr-2-banner-dismissed';
+  const memory = nav.deviceMemory;
+  const lowMemory = memory !== undefined && memory < 16;
+  const isTouch = matchMedia('(pointer: coarse)').matches;
+  if (!lowMemory && !isTouch && !matchMedia(NARROW_LAYOUT).matches) return;
+  try {
+    if (localStorage.getItem(storageKey)) return;
+  } catch {
+    // Storage can be blocked in third-party iframes; show the banner every time.
+  }
+  if (lowMemory) {
+    byId('deviceBannerReason').textContent =
+      memory === 8
+        ? 'Your browser reports 8 GB of RAM (older versions never report more than 8).'
+        : `Your browser reports ${memory} GB of RAM.`;
+  }
+  deviceBanner.hidden = false;
+  byId('dismissBanner').addEventListener('click', () => {
+    deviceBanner.hidden = true;
+    try {
+      localStorage.setItem(storageKey, '1');
+    } catch {
+      // Dismissed for this visit only.
+    }
+  });
+}
+
+/** Reads the 8-byte magic, so that an HTML fallback page doesn't count as a model. */
+async function isLiteRtLmFile(url: string): Promise<boolean> {
+  try {
+    const response = await fetch(url, { headers: { Range: 'bytes=0-7' } });
+    const reader = response.body?.getReader();
+    const chunk = await reader?.read();
+    void reader?.cancel();
+    return response.ok && new TextDecoder().decode(chunk?.value?.subarray(0, 8)) === 'LITERTLM';
+  } catch {
+    return false;
+  }
+}
+
+/** On localhost, prefers a locally built model over downloading 2.8 GB. */
+async function preferLocalModel(): Promise<void> {
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) return;
+  const url = new URL(LOCAL_MODEL_PATH, document.baseURI).href;
+  modelUrlInput.value = url;
+  selectPreset(CUSTOM_PRESET_ID);
+  if (await isLiteRtLmFile(url)) return;
+  const untouched = selectedPresetId === CUSTOM_PRESET_ID && modelUrlInput.value === url;
+  if (untouched && appState === 'idle' && !modelFileInput.files?.length) {
+    modelUrlInput.value = '';
+    selectPreset(MODEL_PRESETS[0].id);
+  }
+}
+
+buildPresetPicker();
+buildPromptPicker();
+buildExampleGallery();
+selectPreset(selectedPresetId);
+renderPromptMode();
+renderTemperature();
+showDeviceBanner();
+void showGpuCapability();
+void refreshCacheState();
+void preferLocalModel();
+void selectImage(fetchExample(EXAMPLE_IMAGES[0].file), EXAMPLE_IMAGES[0].file, EXAMPLE_IMAGES[0].file);

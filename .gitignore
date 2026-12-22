@@ -44,6 +44,8 @@ litert_cache/
 # Browser / Android / iOS example build outputs & downloaded binary SDKs
 examples/browser/node_modules/
 examples/browser/dist/
+examples/browser-ocr2/node_modules/
+examples/browser-ocr2/dist/
 examples/android/.gradle/
 examples/android/.kotlin/
 examples/android/build/
