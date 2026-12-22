@@ -55,8 +55,14 @@ MOE_QUANT_PRESETS: dict[str, tuple[int | None, str]] = {
 }
 
 
-def build_non_moe_fc_int8_recipe() -> list[dict]:
-    """Quantizes non-MoE dense/attention/shared/lm_head FCs to dynamic INT8; keeps router & CUSTOM_OP FP32."""
+def build_non_moe_fc_int8_recipe(lm_head_quant: str = "int8_ch") -> list[dict]:
+    """Quantizes non-MoE dense/attention/shared FCs to dynamic INT8; keeps router & CUSTOM_OP FP32.
+
+    `lm_head_quant`:
+      - `int8_ch` / `split_int8`: INT8 channelwise (desktop default / lossless `< 128 MiB` split)
+      - `int4_b32`: INT4 blockwise-32 on `lm_head` (`78.91 MiB` weights, `< 128 MiB` mobile/WebGPU)
+      - `int4_ch`: INT4 channelwise on `lm_head` (`78.91 MiB` weights, `< 128 MiB`)
+    """
     rm = recipe_manager.RecipeManager()
     rm.add_dynamic_config(
         regex=".*",
@@ -64,6 +70,20 @@ def build_non_moe_fc_int8_recipe() -> list[dict]:
         num_bits=8,
         granularity=qtyping.QuantGranularity.CHANNELWISE,
     )
+    if lm_head_quant in ("int4_b32", "int4_ch"):
+        gran = (
+            qtyping.QuantGranularity.BLOCKWISE_32
+            if lm_head_quant == "int4_b32"
+            else qtyping.QuantGranularity.CHANNELWISE
+        )
+        rm.add_dynamic_config(
+            regex=r".*(lm_head|logits).*",
+            operation_name=recipe_lib.TFLOperationName.FULLY_CONNECTED,
+            num_bits=4,
+            granularity=gran,
+        )
+    elif lm_head_quant not in ("int8_ch", "split_int8"):
+        raise ValueError(f"Unsupported lm_head_quant: {lm_head_quant!r}")
     rm.add_quantization_config(
         regex=".*",
         operation_name=recipe_lib.TFLOperationName.CUSTOM_OP,

@@ -329,12 +329,14 @@ class SparseUnlimitedSVGDecoder(nn.Module):
         placeholder_moe: bool = True,
         two_consumer_guard: bool = False,
         use_gpu_sdpa_composites: bool = False,
+        split_lm_head: bool = False,
     ):
         super().__init__()
         self.config = config
         self.max_seq_len = max_seq_len or config.export_max_seq_len
         self.placeholder_moe = placeholder_moe
         self.use_gpu_sdpa_composites = use_gpu_sdpa_composites
+        self.split_lm_head = split_lm_head
 
         self.rope = RopeTable(self.max_seq_len, config.head_dim, config.rope_theta)
         self.register_buffer("cache_positions", torch.arange(self.max_seq_len, dtype=torch.int32).reshape(1, 1, 1, self.max_seq_len))
@@ -353,13 +355,25 @@ class SparseUnlimitedSVGDecoder(nn.Module):
             ]
         )
         self.norm = RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+        if split_lm_head:
+            half = config.vocab_size // 2
+            self.lm_head_0 = nn.Linear(config.hidden_size, half, bias=False)
+            self.lm_head_1 = nn.Linear(config.hidden_size, config.vocab_size - half, bias=False)
+            self.lm_head = None
+        else:
+            self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
 
     def load_from_safetensors(self, safetensors_path: Path, *, load_moe_experts: bool = False) -> None:
         """Loads all non-MoE (and optionally MoE) checkpoint weights in FP32 from safetensors."""
         with safe_open(str(safetensors_path), framework="pt", device="cpu") as f:
             self.norm.weight.data.copy_(f.get_tensor("model.norm.weight").float())
-            self.lm_head.weight.data.copy_(f.get_tensor("lm_head.weight").float())
+            lm_w = f.get_tensor("lm_head.weight").float()
+            if self.split_lm_head:
+                half = self.config.vocab_size // 2
+                self.lm_head_0.weight.data.copy_(lm_w[:half])
+                self.lm_head_1.weight.data.copy_(lm_w[half:])
+            else:
+                self.lm_head.weight.data.copy_(lm_w)
             for li, layer in enumerate(self.layers):
                 p = f"model.layers.{li}"
                 layer.input_layernorm.weight.data.copy_(f.get_tensor(f"{p}.input_layernorm.weight").float())
@@ -436,8 +450,13 @@ class SparseUnlimitedSVGDecoder(nn.Module):
             result[f"kv_cache_k_{li}"] = out_k[li]
             result[f"kv_cache_v_{li}"] = out_v[li]
         if return_logits:
-            last_h = self.norm(h[:, -1:, :])
-            logits = self.lm_head(last_h.reshape(1, self.config.hidden_size)).reshape(1, 1, self.config.vocab_size)
+            last_h = self.norm(h[:, -1:, :]).reshape(1, self.config.hidden_size)
+            if self.split_lm_head:
+                logits = torch.cat([self.lm_head_0(last_h), self.lm_head_1(last_h)], dim=-1).reshape(
+                    1, 1, self.config.vocab_size
+                )
+            else:
+                logits = self.lm_head(last_h).reshape(1, 1, self.config.vocab_size)
             result["logits"] = logits
         return result
 

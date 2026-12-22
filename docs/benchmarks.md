@@ -279,3 +279,60 @@ Stratified 50-image subset across all 15 categories of [`ernie-research/Unlimite
 | **Chrome WebGPU (`@litert-lm/core@0.22.0-nightly`, GPU+GPU)** | Temp all-inline `m4-8k-int4_b128` (`2.657 GB`) | 7.69 s cold | 4.35 s cold | **171.35 t/s** (`play_icon`) | 10.65 GB (7 Chrome procs) | **Yes (`603` B)** | exact `#2463eb` | `artifacts/milestone6_browser_full_allinline_probe.json` |
 
 
+
+---
+
+## Milestone 7: Complete 50-Image Long-Context Evaluation & Physical Hardware Benchmarks
+
+### 7A. Complete 50-Image Official `Unlimited-SVG-Bench` Evaluation (`8K → 16K → 32K`, All 50 Images in Every Denominator)
+
+All 29 images capped at 8K in Milestone 6 were re-evaluated on `m5-16k-{int4_b32,int8_ch}` (`max_out=15,000`), and any images still capped at 16K (`5` on `int4_b32`, `6` on `int8_ch`) were escalated to `m5-32k-{int4_b32,int8_ch}` (`max_out=30,000`) on Apple MacBook Pro M4 Pro GPU+GPU (`litert-lm==0.21.0`). **Failed and truncated outputs are never excluded from overall success-rate or quality denominators** (`SSIM = 0` and `PSNR score = 0` for invalid outputs in `All-50` averages).  
+**Raw JSON report:** `artifacts/milestone7_50img_complete_benchmark.json`
+
+| Quant Family & Context Tier | Disk Size | Context Mix (`8K/16K/32K`) | Valid XML (All 50) | Capped | Rep / Fallback | Mean Out Tok (Max) | Mean Vision | Mean Prefill | Mean Decode | **Mean SSIM (All 50)** | Mean SSIM (Valid) | Mean PSNR (Valid) | **PSNR Score `/25` (All 50)** | Peak `phys_footprint` |
+| :--- | ---: | :---: | :---: | :---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `int4_b32` — **8K only** | 2.884 GB | `50 / 0 / 0` | 20 / 50 (`40.0%`) | 29 | **0 / No** | 5,430 (`7,000`) | 3.185 s | 4,114.9 t/s | 167.66 t/s | 0.2516 | 0.6291 | 14.34 dB | 4.06 | 4.31 GB |
+| `int4_b32` — **Up to 16K** | 2.888 GB | `21 / 29 / 0` | **43 / 50 (`86.0%`)** | 5 | **0 / No** | 8,303 (`15,000`) | 3.201 s | 3,994.3 t/s | 152.26 t/s | **0.4325** | 0.5029 | 11.15 dB | **5.22** | 5.79 GB |
+| **`int4_b32` — Up to 32K** | 2.896 GB | `21 / 24 / 5` | **47 / 50 (`94.0%`)** | **1** | **0 / No** | 8,763 (`30,000`) | 3.202 s | 3,934.8 t/s | **150.91 t/s** | **0.4514** | 0.4802 | 10.71 dB | **5.28** | 8.53 GB |
+| `int8_ch` — **8K only** | 3.801 GB | `50 / 0 / 0` | 21 / 50 (`42.0%`) | 29 | **0 / No** | 5,382 (`7,000`) | 3.183 s | 4,041.2 t/s | 162.10 t/s | 0.2625 | 0.6251 | 14.55 dB | 4.33 | 4.04 GB |
+| `int8_ch` — **Up to 16K** | 3.805 GB | `21 / 29 / 0` | **44 / 50 (`88.0%`)** | 6 | **0 / No** | 7,868 (`15,000`) | 3.187 s | 3,872.2 t/s | 150.02 t/s | **0.4502** | 0.5115 | 11.34 dB | **5.44** | 5.50 GB |
+| **`int8_ch` — Up to 32K** | 3.813 GB | `21 / 23 / 6` | **49 / 50 (`98.0%`)** | **0** | **0 / No** | 8,400 (`23,210`) | 3.187 s | 3,817.6 t/s | **148.42 t/s** | **0.4827** | **0.4925** | **10.89 dB** | **5.56** | **8.25 GB** |
+
+#### Per-Category Complete 50-Image Breakdown (`Up to 32K`, All 15 Categories)
+
+| Category (N) | `int4_b32` Valid / Cap | `int4_b32` Mean / Max Tok | `int4_b32` SSIM (All / Val) | `int8_ch` Valid / Cap | `int8_ch` Mean / Max Tok | `int8_ch` SSIM (All / Val) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `wordart` (2) | **2/2** (`0`) | 882 / 962 | **0.9653** / **0.9653** | **2/2** (`0`) | 902 / 921 | 0.9622 / 0.9622 |
+| `product` (3) | **3/3** (`0`) | 5,162 / 6,953 | **0.8511** / **0.8511** | **3/3** (`0`) | 5,437 / 7,142 | 0.8399 / 0.8399 |
+| `figure` (3) | **3/3** (`0`) | 2,105 / 3,468 | **0.6402** / **0.6402** | **3/3** (`0`) | 2,143 / 3,503 | 0.6390 / 0.6390 |
+| `face` (4) | **4/4** (`0`) | 9,947 / 14,414 | **0.5888** / **0.5888** | **4/4** (`0`) | 9,356 / 14,294 | 0.5777 / 0.5777 |
+| `text` (3) | **3/3** (`0`) | 2,437 / 3,258 | 0.5286 / 0.5286 | **3/3** (`0`) | 2,427 / 3,337 | **0.5854** / **0.5854** |
+| `infographic` (5) | **5/5** (`0`) | 2,735 / 3,965 | 0.5347 / 0.5347 | **5/5** (`0`) | 2,860 / 3,560 | **0.5399** / **0.5399** |
+| `icon` (2) | 1/2 (`0`)* | 3,325 / 5,064 | 0.1495 / 0.2991 | **2/2** (`0`) | 2,761 / 4,007 | **0.5286** / **0.5286** |
+| `art` (4) | 3/4 (`1`)* | 18,248 / 30,000 | 0.2938 / 0.3917 | **4/4** (`0`) | 16,665 / 19,912 | **0.4291** / **0.4291** |
+| `vehicle` (2) | **2/2** (`0`) | 8,446 / 9,977 | **0.4103** / **0.4103** | **2/2** (`0`) | 8,285 / 9,930 | 0.4102 / 0.4102 |
+| `nature` (4) | 3/4 (`0`)* | 12,068 / 16,389 | 0.2779 / 0.3705 | **4/4** (`0`) | 11,720 / 19,732 | **0.3830** / **0.3830** |
+| `anime` (3) | **3/3** (`0`) | 11,171 / 13,701 | 0.3711 / 0.3711 | **3/3** (`0`) | 9,551 / 10,381 | **0.3724** / **0.3724** |
+| `animal` (3) | **3/3** (`0`) | 13,048 / 14,461 | **0.3538** / **0.3538** | **3/3** (`0`) | 12,401 / 13,882 | 0.3493 / 0.3493 |
+| `scene` (5) | **5/5** (`0`) | 12,550 / 20,127 | **0.3472** / 0.3472 | 4/5 (`0`)* | 13,493 / 23,210 | 0.2926 / **0.3657** |
+| `building` (5) | **5/5** (`0`) | 12,409 / 14,035 | 0.3280 / 0.3280 | **5/5** (`0`) | 11,143 / 14,230 | **0.3326** / **0.3326** |
+| `design` (2) | **2/2** (`0`) | 5,768 / 7,217 | **0.2969** / **0.2969** | **2/2** (`0`) | 5,896 / 8,414 | 0.2940 / 0.2940 |
+
+*\*Non-valid items (all non-repetitive): `int4_b32` had `art-001` (hit 30K cap), `icon-004` (XML tag mismatch at 1,585 tok), and `nature-016` (XML tag mismatch at 8,715 tok); `int8_ch` had only `scene-001` (XML tag mismatch at 23,210 tok) and `0/50` capped images.*
+
+### 7B. Physical Cross-Platform Hardware Validation Matrix (Strictly Physical Devices Only, `play_icon.png`)
+
+| Physical Device | SoC / GPU / RAM / OS | Official Runtime | Artifact (`<= 96 MiB` buf for Mobile/Web) | Backend | Init | 2048×2048 Vision | Prefill (`1,060` tok) | Decode | Memory | Fallback | Valid XML & SSIM (`play_icon`) |
+| :--- | :--- | :--- | :--- | :--- | ---: | ---: | ---: | ---: | :--- | :---: | :--- |
+| **MacBook Pro M4 Pro** | Apple M4 Pro · 48 GB · macOS 27.3 | `litert-lm==0.21.0` | `m7-mobile-4k-int4_b32` (`2.734 GB`) | **Metal GPU** | 1.08 s cold | **3.11–3.23 s** | **4,136–4,191 t/s** | **202.4–224.1 t/s** | **3.24–3.27 GB** `phys` | **0** | **5/5 valid**, `SSIM = 0.9919` (`play_icon`) |
+| **MacBook Pro M4 Pro** | Apple M4 Pro · 48 GB · macOS 27.3 | `litert-lm==0.21.0` | `m5-16k-int4_b32` / `int8_ch` | **Metal GPU** | 0.13–0.14 s warm | 3.21–3.25 s | ~4,000 t/s | **203.6 / 199.9 t/s** | `5.14–5.79 GB` `phys` | **0** | **`43/50` / `44/50` (86–88%)** @ 16K |
+| **MacBook Pro M4 Pro** | Apple M4 Pro · 48 GB · macOS 27.3 | `@litert-lm/core@0.22.0-nightly` | `m7-browser-8k-int4_b32` (`2.736 GB`) | **Chrome WebGPU** | 8.53 s cold | ~4.1 s | — | **179.9 t/s** (`189.5` demo) | **10.67 GB** (7 Chrome procs) | **0** | **Valid**, **`SSIM = 0.9919`** (`32.29 dB`) |
+| **MacBook Pro M4 Pro** | Apple M4 Pro · 48 GB · macOS 27.3 | `@litert-lm/core@0.22.0-nightly` | `m7-browser-4k-int4_b32` (`2.734 GB`) | **Chrome WebGPU** | 8.15 s cold | ~4.0 s | — | **193.1 t/s** | **9.99 GB** (`−1.61 GB` vs M6) | **0** | **Valid**, **`SSIM = 0.9919`** (`32.29 dB`) |
+| **MacBook Pro M4 Pro** | Apple M4 Pro · 48 GB · macOS 27.3 | `@litert-lm/core@0.22.0-nightly` | `m7-browser-4k-int4_b128` (`2.507 GB`) | **Chrome WebGPU** | 7.64 s cold | ~4.0 s | — | **181.2 t/s** | **9.05 GB** (`−2.55 GB` vs M6) | **0** | **Valid**, `SSIM = 0.9867` (`29.28 dB`) |
+| **iPhone 15** (`iPhone15,4`) | Apple A16 Bionic · 5.55 GiB (`4,086 MiB` cap) · iOS 27.3 | `CLiteRTLM v0.21.0` | `m7-mobile-4k-int4_b32` (`2.734 GB`) | **Metal GPU** (`residency=false`) | **0.72 s** warm | ~33 s | **323.6 / 271.4 t/s** | **11.63 / 4.06 t/s** | **`2,327–2,328 MiB`** `phys` (`1,768 MiB` free) | **0** | **2/2 valid**, byte-identical, **`SSIM = 0.9935`** |
+| **iQOO Z10R** (`I2410`) | MediaTek MT6878 Dimensity 7400 · 7.27 GiB · Android 16 | `litertlm-android:0.21.0` | `m7-mobile-4k-int4_b32` (`2.734 GB`) | **CPU (4t)** | **1.34 s** | 137.1 / 135.7 s | 51.5 / 53.2 t/s | **13.28 / 13.69 t/s** | `VmHWM 3.46 GiB` | N/A | **2/2 valid**, byte-identical, **`SSIM = 0.9921`** |
+| **iQOO Z10R** (`I2410`) | MediaTek MT6878 · **ARM Mali-G615 MC2** · Android 16 | `litertlm-android:0.21.0` | `m7-mobile-4k-int4_b32` (`2.734 GB`) | **Mali-G615 GPU (`OpenCL`)** | 30.56 s cold / **6.84 s warm** | **86.6 / 84.3 s** (**79.7 s warm**) | **236.9 / 243.6 t/s** (`4.6×` CPU) | **11.60 / 12.58 t/s** (`12.26` warm) | `VmHWM 2.24 GiB` + **`4.47 GiB` GPU** | **0** (`711/711` + `684/684` + `6555/6555` → `LITERT_CL`) | **3/3 valid**, **`SSIM = 0.9845`** (iter 2) / `0.9575` (warm) |
+| **OnePlus Pad Lite** (`OPD2481`) | MediaTek MT6789 Helio G100 · 7.50 GiB · Android 16 | `litertlm-android:0.21.0` | `m7-mobile-4k-int4_b32` (`2.734 GB`) | **CPU (6t)** | **1.64 s** | 227.4 / 227.1 s | 42.5 / 42.3 t/s | **8.29 / 8.34 t/s** | `VmHWM 4.46 GiB` | N/A | **2/2 valid**, byte-identical, **`SSIM = 0.9921`** |
+| **OnePlus Pad Lite** (`OPD2481`) | MediaTek MT6789 · **ARM Mali-G57 MC2** · Android 16 | `litertlm-android:0.21.0` | `m7-mobile-4k-int4_b32` (`2.734 GB`) | **Mali-G57 GPU (`OpenCL`)** | 59.47 s cold | **184.8 / 181.1 s** | **75.4 / 76.4 t/s** (`1.8×` CPU) | **8.33 / 8.28 t/s** | `VmHWM 2.37 GiB` + **`4.39 GiB` GPU** | **0** (`711/711` + `684/684` → `LITERT_CL`) | **2/2 valid**, **`SSIM = 0.9912`** (iter 2) |
+
+*(MediaTek NPU on both iQOO Z10R and OnePlus Pad Lite was audited via `Backend.NPU` and explicitly rejected as **Unsupported** because stock `litertlm-android:0.21.0` silently fell back `647/711` decoder + `6,551/6,555` vision nodes to CPU `TfLiteXNNPackDelegate`. Raw JSON evidence: `artifacts/milestone7_iphone15_physical_results.json`, `artifacts/milestone7_iqoo_z10r_results.json`, `artifacts/milestone7_oneplus_pad_lite_results.json`, `artifacts/milestone7_browser_mem_experiments.json`, `artifacts/milestone7_browser_demo_smoke.json`, `artifacts/milestone7_mobile4k_macos_eval.json`.)*

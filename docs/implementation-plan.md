@@ -14,22 +14,21 @@ Roadmap for reusable **DeepSeek-OCR VLM family** (`baidu/Unlimited-SVG`, `deepse
 | **Milestone 3** | Complete sparse GPU decoder (8K context, fused SDPA) | Multi-signature stub-and-graft pipeline (`src/deepseek_ocr_litert/sparse_decoder.py`, `odml.sdpa_transposed` + `odml.cache_update`), **`4.8×–5.0×` faster decode (`201–211 tok/s`)**, **`5.5×` faster prefill (`3,998 tok/s`)**, `−1.78 GB` memory vs M1 | **DONE** |
 | **Milestone 4** | Standalone `841 MB` FP16 `2048 × 2048` DeepEncoder + head-to-head vs MLX & ONNX | Direct-from-safetensors vision exporter (`src/deepseek_ocr_litert/vision_encoder.py`, `scripts/build_unlimited_svg.py`), exact K-tiled global `P @ V` (`pv_tiles=64`), GPU-native adapter, **`2.00×` smaller vision (`841.25 MB`)**, **`1.58×` faster warm vision (`3.20 s`)**, **`3.70 GB` unified memory**, head-to-head vs MLX Q8/BF16 & Chrome WebGPU ONNX | **DONE** |
 | **Milestone 5** | Native 16K & 32K long-context sparse GPU profiles | Locked `m5-{16k,32k}-{int8_ch,int4_b32}`, invariant `198–206 tok/s` decode through 32K, linear KV-cache scaling (`3.70 → 5.14 → 8.02 GB`), unlocked >8K complex SVGs | **DONE** |
-| **Milestone 6** | Public-release readiness (`v0.1.0` RC) & cross-platform feasibility | Clean-venv bit-exact rebuild (`106.1 s`, 8/8 section SHA-256 match), 50-image official `Unlimited-SVG-Bench` eval, >18.8K output-token 32K proof, lifecycle/reliability tests, HF model card & v0.1.0 release notes, **live iOS 27.3 Simulator Metal GPU (`68.2 tok/s`)**, **live Chrome WebGPU `@litert-lm/core@0.22.0-nightly` (`170–183 tok/s`)**, Android SDK & 128 MiB buffer audit ([docs/mobile-feasibility.md](mobile-feasibility.md), [docs/browser-webgpu-feasibility.md](browser-webgpu-feasibility.md)) | **DONE** |
+| **Milestone 6** | Public-release readiness (`v0.1.0` RC) & cross-platform feasibility | Clean-venv bit-exact rebuild (`106.1 s`, 8/8 section SHA-256 match), 50-image official `Unlimited-SVG-Bench` 8K eval, >18.8K output-token 32K proof, lifecycle/reliability tests, HF model card & v0.1.0 release notes, iOS 27.3 Simulator reference & Chrome WebGPU feasibility probes | **DONE** |
+| **Milestone 7** | Cross-platform artifact optimization, physical hardware validation & final `v0.1.0` release package | Exporter presets (`--preset {desktop,browser,mobile}`) with `<= 96 MiB` max GPU buffers (`tests/test_presets_and_buffers.py`), locked 4 new M7 artifacts (`2.51–2.74 GB`), minimal official-SDK apps ([examples/browser/](../examples/browser/), [examples/ios/](../examples/ios/), [examples/android/](../examples/android/)), **physical validation across all 4 owned devices** (MacBook Pro M4 Pro native + Chrome WebGPU, **iPhone 15 Metal GPU 2/2**, **iQOO Z10R CPU 2/2 + Mali-G615 OpenCL GPU 2/2+warm w/ 0 fallback**, **OnePlus Pad Lite CPU 2/2 + Mali-G57 OpenCL GPU 2/2 w/ 0 fallback**), full 50-image `8K → 16K → 32K` benchmark, and 3 upstream issue drafts + patch | **DONE** |
 
 ---
 
-## Recommended Next Engineering Milestone (Milestone 7)
+## Recommended Next Engineering Milestone (Milestone 8)
 
-1. **Cross-Platform Packaging Presets (`--web-all-inline` & `--mobile-128mib`) — High Impact, Low Effort:**
-   - Add `--web-all-inline` (`weights_in_model_graph=True`) to `scripts/build_unlimited_svg.py` so `int4_b32` (`2.884 GB`) and `int4_b128` (`2.657 GB`) run out-of-the-box in stock `@litert-lm/core >= 0.22.0` Chrome WebGPU at **`170–183 tok/s`** (`2.2×` faster than ONNX WebGPU) without waiting on upstream `UploadWeightsOnWeb`.
-   - Add `--mobile-128mib` preset (`--vision-chunk-h 2` → `96 MiB` FP16 SAM global scores, INT4/split `lm_head` + `embed_tokens` `≤ 83 MiB`, optional `4096`-token context ceiling for 8 GB iOS devices) so zero GPU buffers exceed the `128 MiB` Adreno / mobile WebGPU `maxStorageBufferBindingSize` limit.
-   - Ship a minimal TypeScript streaming demo once `@litert-lm/core@0.22.0` reaches stable release.
-2. **Physical iOS / iPadOS & Android Hardware Validation:**
-   - Validate `m4-8k-int4_b32` (and `4K` profile) on physical Apple Silicon iPhone/iPad (`os_proc_available_memory()`, thermal sustained decode, real Metal Residency Sets).
-   - Validate the `--mobile-128mib` artifact via `com.google.ai.edge.litertlm:litertlm-android:0.21.0` on a physical 12–16 GB Snapdragon (OpenCL) / Dimensity device.
+1. **External Publication & Upstream Contributions (Pending Explicit User Approval):**
+   - Publish `v0.1.0` GitHub repository & Hugging Face model artifacts + SHA-256 checksums once user approves.
+   - Submit the three independently verified upstream issue drafts & patch under `docs/upstream/`:
+     - `externalize_tflite_flatbuffer.py` externalized `FLOAT32` `EMBEDDING_LOOKUP` GPU failure + verified patch (`google-ai-edge/LiteRT` & `LiteRT-LM`).
+     - `GpuOptions.constant_tensor_sharing=False` breaking quantized `CUSTOM "moe"` on Metal (`google-ai-edge/LiteRT`).
+     - `WeightLoader::UploadWeightsOnWeb` mixed inline+external sections & post-compile host FlatBuffer memory retention (`google-ai-edge/LiteRT-LM` WebGPU).
+2. **Optional Mobile Vision Latency Optimization (`1024 × 1024` Fast Mobile Variant):**
+   - On physical Android hardware, `2048 × 2048` DeepEncoder accounts for `77–81%` of end-to-end wall time (`79.7 s` warm Mali-G615 GPU, `181.1 s` Mali-G57 GPU) while sparse MoE decode already achieves `8.3–13.7 tok/s`.
+   - Evaluate an optional `1024 × 1024` (`273`-token, `4×` fewer SAM patches) vision profile and publish exact SSIM/PSNR/text-fidelity trade-offs alongside the full-resolution `2048 × 2048` default.
 3. **Architecture Generalization (`deepseek-ai/DeepSeek-OCR` & `baidu/Unlimited-OCR`):**
-   - Parameterize `src/deepseek_ocr_litert/` for `1024 × 1024` (`273` vision tokens), dynamic Gundam crop tiling, and checkpoint-specific attention/tokenizer configs with automated parity tests against upstream PyTorch checkpoints.
-4. **Upstream Contributions (Pending Explicit User Approval):**
-   - Submit [docs/upstream/upstream-issue-externalize-float32-embedding-lookup.md](upstream/upstream-issue-externalize-float32-embedding-lookup.md) + [externalize_tflite_flatbuffer.patch](upstream/externalize_tflite_flatbuffer.patch) to `google-ai-edge/LiteRT` & `LiteRT-LM`.
-   - Submit [docs/upstream/upstream-issue-constant-tensor-sharing-quantized-moe.md](upstream/upstream-issue-constant-tensor-sharing-quantized-moe.md) to `google-ai-edge/LiteRT`.
-   - File targeted upstream WebGPU issues for `WeightLoader::UploadWeightsOnWeb` mixed inline+external sections and decoder host FlatBuffer release after WebGPU compilation.
+   - Parameterize `src/deepseek_ocr_litert/` for `1024 × 1024` (`273` vision tokens), dynamic Gundam crop tiling, and checkpoint-specific attention/tokenizer configs with automated PyTorch numerical parity tests.

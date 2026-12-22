@@ -17,3 +17,9 @@ d9affd301d4ccb5818b2f5cfabba83e98992fa374bc08d06c7315db51770aa01  artifacts/unli
 e25a2335f43c94a735706d6ca4c0639afecb2db42296297d00b931c35677824e  artifacts/unlimited-svg-m5-16k-int4_b32.litertlm
 9ab951c0ac9282d5c2585c416e34a4aa0fedc96c6ca1f3e77d98512f26a470da  artifacts/unlimited-svg-m5-32k-int8_ch.litertlm
 bc762df0184157331032f21ded9e01c7df6b67e93508cafb3e5d89de0a5c2a4d  artifacts/unlimited-svg-m5-32k-int4_b32.litertlm
+
+# Milestone 7 immutable cross-platform preset artifacts (<=96 MiB max active GPU buffer, chunk_h=2, INT4-b32 vocab)
+56f8a7fd931b4c1a65883968284689523f21434da6822408bf9ef88cc29dd032  artifacts/unlimited-svg-m7-mobile-4k-int4_b32.litertlm
+f09ebb118ecb033227aa4a793bf4873fd6b2c235a16fa69e39ba9db85615163f  artifacts/unlimited-svg-m7-browser-8k-int4_b32.litertlm
+7a54e1a06a7280733731215ce58bacef97e6f18ae0a3a7922ce2b34a9818ded4  artifacts/unlimited-svg-m7-browser-4k-int4_b32.litertlm
+1ebe9a1a915fd9d22ef09d0b3956e8c2aca21bc08dd7fb8c6177c0cafa15ded6  artifacts/unlimited-svg-m7-browser-4k-int4_b128.litertlm

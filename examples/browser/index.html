@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Unlimited-SVG · Official @litert-lm/core WebGPU Demo</title>
+  <style>
+    :root { font-family: system-ui, -apple-system, sans-serif; color: #111827; background: #f8fafc; }
+    body { max-width: 1120px; margin: 0 auto; padding: 24px; }
+    h1 { font-size: 1.4rem; margin: 0 0 6px; }
+    .sub { color: #475569; margin: 0 0 18px; font-size: 0.92rem; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; }
+    input[type="text"] { flex: 1; min-width: 280px; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; }
+    select, button { padding: 8px 14px; border-radius: 6px; border: 1px solid #cbd5e1; background: #fff; cursor: pointer; }
+    button.primary { background: #2563eb; color: #fff; border-color: #2563eb; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .status { font-size: 0.9rem; padding: 8px 12px; border-radius: 6px; background: #f1f5f9; margin-bottom: 8px; }
+    .status.error { background: #fef2f2; color: #b91c1c; }
+    .metrics { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.85rem; color: #334155; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .preview-box { border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; min-height: 360px; display: flex; align-items: center; justify-content: center; background: #fff; }
+    .preview-box img { max-width: 100%; max-height: 440px; object-fit: contain; }
+    pre { max-height: 260px; overflow: auto; background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 8px; font-size: 0.8rem; }
+  </style>
+</head>
+<body>
+  <h1>Unlimited-SVG on Browser WebGPU (<code>@litert-lm/core</code>)</h1>
+  <p class="sub">
+    Direct official <code>@litert-lm/core</code> WebGPU integration using all-inline <code>--preset browser</code> artifacts.
+    Generated SVG is sanitized and rendered inside an isolated <code>&lt;img src="blob:image/svg+xml"&gt;</code>.
+  </p>
+
+  <div class="card">
+    <div class="row">
+      <input id="modelUrl" type="text" placeholder="URL to browser-preset .litertlm (or choose local file)" value="/unlimited-svg-m7-browser-8k-int4_b32.litertlm" />
+      <input id="modelFile" type="file" accept=".litertlm" />
+      <select id="maxTokens" aria-label="Context length">
+        <option value="8192" selected>8K context</option>
+        <option value="4096">4K context</option>
+      </select>
+      <button id="loadBtn" class="primary">Load Model (WebGPU)</button>
+    </div>
+    <div class="row">
+      <input id="imageFile" type="file" accept="image/png,image/jpeg,image/webp" />
+      <button id="runBtn" class="primary" disabled>Generate SVG</button>
+      <button id="cancelBtn" disabled>Cancel</button>
+      <button id="downloadBtn" disabled>Download SVG</button>
+    </div>
+    <div id="status" class="status">Select or specify a browser-preset <code>.litertlm</code> model and click Load Model.</div>
+    <div id="metrics" class="metrics">Metrics will appear here.</div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <strong>Input Image</strong>
+      <div class="preview-box"><img id="inputPreview" alt="Uploaded input preview" /></div>
+    </div>
+    <div class="card">
+      <strong>Safe Streaming SVG Preview</strong>
+      <div class="preview-box"><img id="svgPreview" alt="Sanitized generated SVG preview" /></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <strong>Raw Model Output</strong>
+    <pre id="rawSvg"></pre>
+  </div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

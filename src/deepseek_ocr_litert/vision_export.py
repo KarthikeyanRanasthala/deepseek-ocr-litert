@@ -43,16 +43,35 @@ def build_vision_fp16_weight_recipe() -> list[dict[str, Any]]:
     return rm.get_quantization_recipe()
 
 
-def build_embedder_int8_recipe() -> list[dict[str, Any]]:
-    """Dynamic INT8 channelwise quantization for `tf_lite_embedder` (`EMBEDDING_LOOKUP`)."""
+def build_embedder_recipe(quant: str = "int8_ch") -> list[dict[str, Any]]:
+    """Dynamic quantization recipe for `tf_lite_embedder` (`EMBEDDING_LOOKUP`).
+
+    Supported presets:
+      - `int8_ch`  : INT8 channelwise (`157.81 MiB`, desktop default)
+      - `int4_b32` : INT4 blockwise-32 (`78.91 MiB` weights + `4.93 MiB` scales, `< 128 MiB` mobile/WebGPU)
+      - `int4_ch`  : INT4 channelwise (`78.91 MiB` weights, `< 128 MiB`)
+    """
+    specs = {
+        "int8_ch": (8, qtyping.QuantGranularity.CHANNELWISE),
+        "int4_b32": (4, qtyping.QuantGranularity.BLOCKWISE_32),
+        "int4_ch": (4, qtyping.QuantGranularity.CHANNELWISE),
+    }
+    if quant not in specs:
+        raise ValueError(f"Unsupported embedder quant {quant!r}; expected one of {sorted(specs)}")
+    num_bits, granularity = specs[quant]
     rm = recipe_manager.RecipeManager()
     rm.add_dynamic_config(
         regex=".*",
         operation_name=recipe_lib.TFLOperationName.EMBEDDING_LOOKUP,
-        num_bits=8,
-        granularity=qtyping.QuantGranularity.CHANNELWISE,
+        num_bits=num_bits,
+        granularity=granularity,
     )
     return rm.get_quantization_recipe()
+
+
+def build_embedder_int8_recipe() -> list[dict[str, Any]]:
+    """Dynamic INT8 channelwise quantization for `tf_lite_embedder` (`EMBEDDING_LOOKUP`)."""
+    return build_embedder_recipe("int8_ch")
 
 
 def _get_or_add_builtin_opcode(model, builtin_code: int) -> int:
@@ -312,13 +331,15 @@ def export_embedder_standalone(
     *,
     vocab_size: int = 129280,
     hidden_size: int = 1280,
-) -> tuple[Path, Path, dict[str, Any]]:
-    """Exports INT8 channelwise `tf_lite_embedder` + externalized `TFLiteWeights` directly from safetensors."""
+    quant: str = "int8_ch",
+    externalize: bool = True,
+) -> tuple[Path, Path | None, dict[str, Any]]:
+    """Exports quantized `tf_lite_embedder` (inline or externalized) directly from safetensors."""
     out_dir.mkdir(parents=True, exist_ok=True)
     emb = UnlimitedSVGEmbedder(vocab_size=vocab_size, hidden_size=hidden_size).eval()
     emb.load_from_safetensors(safetensors_path)
     raw_p = out_dir / "embedder_fp32.tflite"
-    q_p = out_dir / "embedder_int8.tflite"
+    q_p = out_dir / f"embedder_{quant}.tflite"
 
     class _EmbedWrap(torch.nn.Module):
         def __init__(self, m):
@@ -335,8 +356,11 @@ def export_embedder_standalone(
     edge.export(str(raw_p))
     del emb, edge
 
-    quantize_tflite(raw_p, q_p, build_embedder_int8_recipe())
+    quantize_tflite(raw_p, q_p, build_embedder_recipe(quant))
     raw_p.unlink(missing_ok=True)
+
+    if not externalize:
+        return q_p, None, {"quant": quant, "model_bytes": q_p.stat().st_size, "weights_bytes": 0}
 
     ext_dir = out_dir / "ext"
     ext_mod.externalize(
@@ -349,7 +373,7 @@ def export_embedder_standalone(
     q_p.unlink(missing_ok=True)
     m_p = ext_dir / "model.tflite"
     w_p = ext_dir / "tflite_weights"
-    return m_p, w_p, {"model_bytes": m_p.stat().st_size, "weights_bytes": w_p.stat().st_size}
+    return m_p, w_p, {"quant": quant, "model_bytes": m_p.stat().st_size, "weights_bytes": w_p.stat().st_size}
 
 
 def write_unlimited_svg_llm_metadata(

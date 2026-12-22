@@ -1,0 +1,188 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000012C00000100000001 /* UnlimitedSvgBenchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000012C00000100000001 /* UnlimitedSvgBenchApp.swift */; };
+		A10000022C00000100000001 /* CLiteRTLM.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = A20000022C00000100000001 /* CLiteRTLM.xcframework */; };
+		A10000032C00000100000001 /* CLiteRTLM.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = A20000022C00000100000001 /* CLiteRTLM.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		A30000012C00000100000001 /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				A10000032C00000100000001 /* CLiteRTLM.xcframework in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		A20000012C00000100000001 /* UnlimitedSvgBenchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/UnlimitedSvgBenchApp.swift; sourceTree = "<group>"; };
+		A20000022C00000100000001 /* CLiteRTLM.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = CLiteRTLM.xcframework; path = Frameworks/CLiteRTLM.xcframework; sourceTree = "<group>"; };
+		A20000032C00000100000001 /* UnlimitedSvgBench.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = UnlimitedSvgBench.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000042C00000100000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A20000052C00000100000001 /* UnlimitedSvgBench.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = UnlimitedSvgBench.entitlements; sourceTree = "<group>"; };
+		A20000062C00000100000001 /* BridgingHeader.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Sources/BridgingHeader.h; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A40000012C00000100000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000022C00000100000001 /* CLiteRTLM.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A50000012C00000100000001 = {
+			isa = PBXGroup;
+			children = (
+				A20000012C00000100000001 /* UnlimitedSvgBenchApp.swift */,
+				A20000062C00000100000001 /* BridgingHeader.h */,
+				A20000042C00000100000001 /* Info.plist */,
+				A20000052C00000100000001 /* UnlimitedSvgBench.entitlements */,
+				A20000022C00000100000001 /* CLiteRTLM.xcframework */,
+				A50000022C00000100000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A50000022C00000100000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A20000032C00000100000001 /* UnlimitedSvgBench.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A60000012C00000100000001 /* UnlimitedSvgBench */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A90000022C00000100000001 /* Build configuration list for PBXNativeTarget "UnlimitedSvgBench" */;
+			buildPhases = (
+				A70000012C00000100000001 /* Sources */,
+				A40000012C00000100000001 /* Frameworks */,
+				A30000012C00000100000001 /* Embed Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = UnlimitedSvgBench;
+			productName = UnlimitedSvgBench;
+			productReference = A20000032C00000100000001 /* UnlimitedSvgBench.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A80000012C00000100000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = A90000012C00000100000001 /* Build configuration list for PBXProject "UnlimitedSvgBench" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+			);
+			mainGroup = A50000012C00000100000001;
+			productRefGroup = A50000022C00000100000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A60000012C00000100000001 /* UnlimitedSvgBench */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A70000012C00000100000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000012C00000100000001 /* UnlimitedSvgBenchApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		AA0000012C00000100000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		AA0000022C00000100000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = UnlimitedSvgBench.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Frameworks",
+				);
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.deepseekocr.unlimitedsvg.bench;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_OBJC_BRIDGING_HEADER = Sources/BridgingHeader.h;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A90000012C00000100000001 /* Build configuration list for PBXProject "UnlimitedSvgBench" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA0000012C00000100000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A90000022C00000100000001 /* Build configuration list for PBXNativeTarget "UnlimitedSvgBench" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA0000022C00000100000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = A80000012C00000100000001 /* Project object */;
+}
