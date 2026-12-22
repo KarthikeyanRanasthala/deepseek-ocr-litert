@@ -4,9 +4,10 @@ base_model: deepseek-ai/DeepSeek-OCR-2
 base_model_relation: quantized
 library_name: litert-lm
 pipeline_tag: image-text-to-text
+language:
+  - multilingual
 tags:
   - litert-lm
-  - litert
   - deepseek-ocr-2
   - deepencoder-v2
   - ocr
@@ -25,7 +26,7 @@ tags:
 Standalone, direct-from-checkpoint **`.litertlm`** conversions of [**`deepseek-ai/DeepSeek-OCR-2`**](https://huggingface.co/deepseek-ai/DeepSeek-OCR-2) (Apache License 2.0) for Google's unmodified official **LiteRT-LM** runtimes (`litert-lm==0.21.0`, `CLiteRTLM.xcframework v0.21.0`, `litertlm-android:0.21.0`, `@litert-lm/core@0.22.0-nightly.20261220`).
 
 - **Architecture:** `DeepEncoderV2` (`1024×1024` `SAM ViT-B` + 24-layer `Qwen2-0.5B` visual causal flow with adaptive max-normalized FP16 RMSNorm + `896→1280` projector + `view_seperator` → `257` vision tokens) + 12-layer / 64-expert / top-6 sparse `CUSTOM "moe"` DeepSeek-V2 decoder (`odml.sdpa_transposed` + `odml.cache_update`, inline FP32 NeoX RoPE, `prefer_activation_type: fp32` on decoder).
-- **Verified Numerical Parity:** PyTorch FP32 `cos = 1.00000000` (`max_err <= 7.53e-05`) across all `DeepEncoderV2` stages and real-weight decoder logits (`cos = 1.00000000`, `top1_match = True`); Apple Metal GPU `100%` accelerated (`w_fp16 / a_fp32` `cos = 0.99999987`, `520.5 ms`; `w_fp16 / a_fp16` with adaptive max-normalized RMSNorm eliminating both Qwen2 layer 2–23 FP16 overflow [`max_abs = 649.25`, unscaled `cos = 0.0930`] and subnormal `eps` underflow: **`cos = 0.9916–0.9989`** across 9 diverse images/canvases, `0.998338` on `fig1.png` at `367.3 ms` warm).
+- **Verified Numerical Parity:** PyTorch FP32 `cos = 1.00000000` (`max_err <= 7.53e-05`) across all `DeepEncoderV2` stages and real-weight decoder logits (`seq_len=4`, PyTorch FP32: `cos = 1.00000000`, `top1_match = True`); Apple Metal GPU `100%` accelerated (`w_fp16 / a_fp32` `cos = 0.99999987`, `520.5 ms`; `w_fp16 / a_fp16` with adaptive max-normalized RMSNorm eliminating both Qwen2 layer 2–23 FP16 overflow [`max_abs = 649.25`, unscaled `cos = 0.0930`] and subnormal `eps` underflow: **`cos = 0.9916–0.9989`** across 9 test inputs [6 document/figure images + 3 solid-color canvases], `0.998338` on `fig1.png` at `367.3 ms` warm).
 - **Source & Conversion Tooling:** [`KarthikeyanRanasthala/deepseek-ocr-litert`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert) ([`scripts/build_deepseek_ocr2.py`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert/blob/main/scripts/build_deepseek_ocr2.py), Apache-2.0; deterministic `--source-date-epoch 1797897600`).
 - **In-Browser WebGPU Demo:** [`karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-WebGPU`](https://huggingface.co/spaces/karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-WebGPU).
 
@@ -53,12 +54,14 @@ Standalone, direct-from-checkpoint **`.litertlm`** conversions of [**`deepseek-a
 
 ## Quickstart
 
-### 1. Download & Run the Standalone CLI Helper
+> **Note on the Hugging Face "Use this model" widget:** The Hub's auto-generated LiteRT-LM snippet uses a text-only prompt (`--prompt="Write me a poem"`) without an image attachment. Because DeepSeek-OCR-2 is an image-to-text OCR model, use one of the multimodal OCR commands below instead.
+
+### 1. Download & Run the Standalone CLI Helper *(Recommended)*
 
 Install dependencies (`Python 3.12`) and download the recommended default desktop bundle, checksums, helper script, and a sample document:
 
 ```sh
-pip install litert-lm==0.21.0 pillow
+pip install litert-lm==0.21.0 pillow huggingface_hub
 hf download karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-LM \
   deepseek-ocr-2-8k-int4_b32.litertlm \
   SHA256SUMS.deepseek-ocr-2.txt \
@@ -76,12 +79,13 @@ python run_ocr2.py \
 
 ### 2. Official `litert-lm` CLI (`--from-huggingface-repo`)
 
-*(For non-square documents, prefer `run_ocr2.py` above so the image is aspect-preserved and padded onto a `1024×1024` `(127, 127, 127)` canvas.)*
+Attach a pre-padded `1024×1024` canvas (`samples/ocr_invoice_1024.png` is included in this repository). Passing raw non-square images directly to `litert-lm run` skips `(127, 127, 127)` bicubic letterbox padding and measurably degrades character accuracy (e.g., `INV0ICE` instead of `INVOICE` on `samples/ocr_invoice.png`); for arbitrary documents, prefer `run_ocr2.py` above.
 
 ```sh
+hf download karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-LM samples/ocr_invoice_1024.png --local-dir .
 litert-lm run --from-huggingface-repo karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-LM \
   deepseek-ocr-2-8k-int4_b32.litertlm --backend gpu --vision-backend gpu \
-  --attachment samples/ocr_invoice.png \
+  --attachment samples/ocr_invoice_1024.png \
   --prompt $'<image_soft_token>\n<|grounding|>Convert the document to markdown.'
 ```
 
@@ -136,19 +140,19 @@ with tempfile.TemporaryDirectory() as td:
 
 Desktop & browser evaluated on 5 ground-truth rendered document types (`ocr_invoice`, `ocr_paper_abstract`, `ocr_benchmark_table`, `ocr_two_column_news`, `ocr_code_and_formula`) with stripped prompts matching upstream `modeling_deepseekocr2.py:251-252`, greedy decoding (`temperature = 0.0`), and symmetric plain-text CER/WER scoring. Physical mobile evaluated as a 2-fixture smoke test (`ocr_invoice`, `ocr_benchmark_table`):
 
-| Device / Profile & Runtime | Cold / Warm Init | Warm TTFT / Wall | Prefill | Decode | Max Post-Conv Footprint / Peak RSS | OCR Accuracy (Symmetric CER / Char Sim) | Notes |
+| Device / Profile & Runtime | Cold / Warm Init | Warm TTFT / Wall | Prefill | Decode | Memory (Footprint / Peak) | OCR Accuracy (Symmetric CER / Char Sim) | Notes |
 | :--- | :---: | ---: | ---: | ---: | :--- | :---: | :--- |
-| **MacBook Pro M4 Pro** — `8k-int4_b32` (`litert-lm==0.21.0`, GPU) | `1.15 s` / **`0.10 s`** | **`0.55 s`** warm TTFT* | `1,785 t/s` | **`231.2 t/s`** | `3.23 GiB` / `3.35 GiB` | **`0.0099` / `99.02%`** (5-doc) | **Recommended desktop default** (`CER = 0.0000` on abstract, table, 2-col news; `code`: `0.0179`) |
-| **MacBook Pro M4 Pro** — `8k-int8_ch` (`litert-lm==0.21.0`, GPU) | `1.46 s` / `0.12 s` | **`0.56 s`** warm TTFT* | `1,782 t/s` | `219.0 t/s` | `2.98 GiB` / `4.23 GiB` | `0.0236` / `97.65%` (5-doc) | `CER = 0.0000` on abstract & table; `code`: **`0.0159`**; drops news masthead (`0.0704`) |
-| **MacBook Pro M4 Pro** — `mobile-4k-int4_b32` (`litert-lm==0.21.0`, GPU) | `1.05 s` / **`0.09 s`** | **`0.55 s`** warm TTFT* | `1,825 t/s` | **`246.5 t/s`** | **`2.61 GiB`** / `3.19 GiB` | **`0.0195` / `98.06%`** (5-doc) | All static tensors `<= 78.91 MiB`; `CER = 0.0000` on 3/5 docs |
-| **MacBook Pro M4 Pro** — `mobile-4k-int4_b32` (`litert-lm==0.21.0`, CPU 8t) | **`0.13 s`** / `0.11 s` | `1.32 s` warm TTFT* | `735 t/s` | `85.2 t/s` | `3.46 GiB` / **`7.85 GiB` RSS** | **`0.0195` / `98.06%`** (5-doc) | Matches M4 Pro mobile-profile GPU CER identically |
-| **MacBook Pro M4 Pro (Chrome WebGPU)** — `browser-8k-int4_b32` (`@litert-lm/core@0.22.0-nightly.20261220`) | `13.87 s` cold | **`0.85 s`** 5-doc mean TTFT (`0.84 s` warm, `2.06–2.90 s` wall) | — | **`208.9 chunks/s`** | — | **`0.0195` / `98.06%`** (5-doc) | Full 5-fixture live Chrome WebGPU pass (`0` page errors); matches mobile-profile native accuracy |
-| **Physical iPhone 15** (`iPhone15,4`, 5.55 GiB, iOS 27.3) — `mobile-4k-int4_b32` (`CLiteRTLM v0.21.0`, Metal GPU, `--no-residency`) | `23.22 s` cold / **`0.83 s`** warm | `14.24 / 16.69 s` (`invoice`) · `16.37 s` (`table` i1†) | `77.8 / 236.8 t/s` | **`38.18 / 26.78 t/s`** (`invoice`) · `27.41 / 20.73 t/s` (`table`) | **`1,783–1,801 MiB`** `phys` (`2.24–2.26 GiB` proc-avail) | **`0.0000`** (`table`) · `0.0317` (`invoice`) | **2-fixture smoke (4/4 pass, exit `0`, zero cold-launch jetsam)**; byte-identical repeats |
+| **MacBook Pro M4 Pro** — `8k-int4_b32` (`litert-lm==0.21.0`, GPU) | `1.15 s` / **`0.10 s`** | **`0.55 s`** warm TTFT* | `1,785 t/s` | **`231.2 t/s`** | `3.23 GiB` post-conv / `3.35 GiB` RSS | **`0.0099` / `99.02%`** (5-doc) | **Recommended desktop default** (`CER = 0.0000` on abstract, table, 2-col news; `code`: `0.0179`) |
+| **MacBook Pro M4 Pro** — `8k-int8_ch` (`litert-lm==0.21.0`, GPU) | `1.46 s` / `0.12 s` | **`0.56 s`** warm TTFT* | `1,782 t/s` | `219.0 t/s` | `2.98 GiB` post-conv / `4.23 GiB` RSS | `0.0236` / `97.65%` (5-doc) | `CER = 0.0000` on abstract & table; `code`: **`0.0159`**; drops news masthead (`0.0704`) |
+| **MacBook Pro M4 Pro** — `mobile-4k-int4_b32` (`litert-lm==0.21.0`, GPU) | `1.05 s` / **`0.09 s`** | **`0.55 s`** warm TTFT* | `1,825 t/s` | **`246.5 t/s`** | **`2.61 GiB`** post-conv / `3.19 GiB` RSS | **`0.0195` / `98.06%`** (5-doc) | All static active tensors `<= 78.91 MiB`; `CER = 0.0000` on 3/5 docs |
+| **MacBook Pro M4 Pro** — `mobile-4k-int4_b32` (`litert-lm==0.21.0`, CPU 8t) | **`0.13 s`** / `0.11 s` | `1.32 s` warm TTFT* | `735 t/s` | `85.2 t/s` | `3.46 GiB` post-conv / **`7.85 GiB` RSS** | **`0.0195` / `98.06%`** (5-doc) | Matches M4 Pro mobile-profile GPU CER identically |
+| **MacBook Pro M4 Pro (Chrome WebGPU)** — `browser-8k-int4_b32` (`@litert-lm/core@0.22.0-nightly.20261220`) | `13.87 s` cold | **`0.85 s`** 5-doc mean TTFT (`0.84 s` warm, `2.06–2.90 s` wall) | — | **`208.9 chunks/s`** | `10.2–10.7 GB` Chrome total (Space smoke; `>= 16 GB` RAM recommended) | **`0.0195` / `98.06%`** (5-doc) | Full 5-fixture live Chrome WebGPU pass (`0` page errors); matches mobile-profile native accuracy |
+| **Physical iPhone 15** (`iPhone15,4`, 5.55 GiB, iOS 27.3) — `mobile-4k-int4_b32` (`CLiteRTLM v0.21.0`, Metal GPU, `--no-residency`) | `23.22 s` cold / **`0.83 s`** warm | `14.24 / 16.69 s` (`invoice`) · `16.37 / 189.46 s` (`table`)† | `77.8 / 236.8 t/s` (`invoice`) · `85.6 / 1.6 t/s` (`table`)† | **`38.18 / 26.78 t/s`** (`invoice`) · `27.41 / 20.73 t/s` (`table`) | **`1,783–1,801 MiB`** `phys` (`2.24–2.26 GiB` proc-avail) | **`0.0000`** (`table`) · `0.0317` (`invoice`) | **2-fixture smoke (4/4 pass, exit `0`, zero cold-launch jetsam)**; byte-identical repeats |
 | **Physical OnePlus Pad Lite** (`OPD2481`, MT6789 Helio G100, 7.50 GiB, Android 16) — `mobile-4k-int4_b32` (`litertlm-android:0.21.0`, CPU 6t) | `2.29 s` | `86.42 / 83.61 s` wall (`est. vis 39.87 / 37.54 s`) | `24.4 / 25.2 t/s` | `9.56 / 9.61 t/s` | `VmHWM 4,607 MiB` | `0.0317` (`invoice`, 2/2) | 1-fixture smoke (2/2 pass, `thermal 0->0`); byte-identical repeats |
-| **Physical OnePlus Pad Lite** (`OPD2481`, **ARM Mali-G57 MC2**) — `mobile-4k-int4_b32` (`litertlm-android:0.21.0`, OpenCL GPU) | `59.02 s` cold / **`8.43 s`** warm | `71.92 / 75.75 s` (`invoice`) · `74.27 s` (`table`) | **`40.5–41.4 t/s`** (`1.65×` CPU) | **`10.16 / 9.05 t/s`** (`invoice`) · `8.67 t/s` (`table`) | **`VmHWM 1,680–1,706 MiB`** | **`0.0000`** (`table`) · `0.0317` (`invoice`) | **2-fixture smoke (3/3 pass, `thermal 0->0`, 0 fallbacks):** `711/711` prefill, `684/684` decode, **`3,577/3,577` `DeepEncoderV2`** → 1 `LITERT_CL` partition each |
+| **Physical OnePlus Pad Lite** (`OPD2481`, **ARM Mali-G57 MC2**) — `mobile-4k-int4_b32` (`litertlm-android:0.21.0`, OpenCL GPU) | `59.02 s` cold / **`8.43 s`** warm | `71.92 / 75.75 s` (`invoice`) · `74.27 s` (`table`); `~38.2–39.0 s` TTFT (`1.1–1.2×` CPU wall) | **`40.5–41.4 t/s`** (`1.65×` CPU prefill) | **`10.16 / 9.05 t/s`** (`invoice`) · `8.67 t/s` (`table`) | **`VmHWM 1,680–1,706 MiB`** | **`0.0000`** (`table`) · `0.0317` (`invoice`) | **2-fixture smoke (3/3 pass, `thermal 0->0`):** `711/711` prefill, `684/684` decode, **`3,577/3,577` `DeepEncoderV2`** → 1 `LITERT_CL` partition each; auxiliary `vision_adapter` (`1/1`) & embedder lookup run on CPU XNNPACK by design |
 
 *\*Native M4 Pro warm TTFT excludes fixture 1's cold-pipeline compilation (`all-5 mean TTFT`: `0.81 s` GPU, `1.42 s` CPU).*
-*†iPhone 15 `table` iter 2 ran immediately as the 4th consecutive GPU run under `thermal=2` (`189.46 s` wall, `20.73 tok/s` decode, exit `0`, byte-identical `CER = 0.0000`). Android `est. vis` (`vis_s`) is `wall_ttft - dec_ttft` (estimated vision + preprocessing overhead).*
+*†iPhone 15 `wall` times measure `send_message_stream` after `conversation_create` (end-to-end console timestamps from engine-ready to result were `~28.0 s` for cold invoice iter 1 and `~23.7 s` for warm table iter 1). `table` iter 2 ran back-to-back as the 4th consecutive GPU run under `thermal=2->0` / possible screen auto-lock throttling (`189.46 s` wall, **`171.36 s` decoder TTFT**, `1.6 tok/s` prefill, `20.73 tok/s` decode, exit `0`, byte-identical `CER = 0.0000`). Android `est. vis` (`vis_s`) is `wall_ttft - dec_ttft` (estimated vision + preprocessing overhead).*
 
 ---
 
@@ -159,6 +163,7 @@ Desktop & browser evaluated on 5 ground-truth rendered document types (`ocr_invo
 3. **Preprocessing Parity:** 1024 px global-view bundles expect `(127, 127, 127)` aspect-preserving bicubic letterbox padding (matching upstream `base_size=1024`). If exporting custom 768 px bundles, note that upstream's non-crop 768 px path uses direct square resize without padding.
 4. **Decoder Precision:** Keep the bundled `prefer_activation_type: fp32` metadata on the decoder (`tf_lite_prefill_decode`) — forcing FP16 decoder activations triggered repetition collapse in earlier Unlimited-SVG testing of this shared DeepSeek-V2 MoE decoder architecture.
 5. **iOS 6 GB Storage & Metal Residency:** On 6 GB iPhones (iPhone 15), set `litert_lm_engine_settings_set_gpu_enable_metal_residency_set(s, false)`. In our physical iPhone 15 run, free storage dropped from `4.58 GiB` to `2.82 GiB` (`~1.76 GiB` serialized Metal cache on top of the `2.62 GiB` model file).
+6. **Table Currency Formatting:** Currency amounts inside HTML tables can occasionally emit LaTeX math delimiters such as `\(2,499.00` and `\)4,998.00` instead of `$2,499.00` and `$4,998.00` (observed identically across desktop, Chrome WebGPU, iPhone 15, and OnePlus Pad Lite).
 
 ---
 
@@ -169,6 +174,7 @@ Clone [`KarthikeyanRanasthala/deepseek-ocr-litert`](https://github.com/Karthikey
 ```sh
 uv sync --locked
 uv run python scripts/build_deepseek_ocr2.py --preset desktop --moe-quant int4_b32 --out artifacts/deepseek-ocr-2-8k-int4_b32.litertlm
+uv run python scripts/build_deepseek_ocr2.py --preset desktop --moe-quant int8_ch --out artifacts/deepseek-ocr-2-8k-int8_ch.litertlm
 uv run python scripts/build_deepseek_ocr2.py --preset mobile --out artifacts/deepseek-ocr-2-mobile-4k-int4_b32.litertlm
 uv run python scripts/build_deepseek_ocr2.py --preset browser --out artifacts/deepseek-ocr-2-browser-8k-int4_b32.litertlm
 ```
@@ -177,6 +183,27 @@ uv run python scripts/build_deepseek_ocr2.py --preset browser --out artifacts/de
 
 ## License, Attribution & Modification Notice
 
-- **Upstream Model Weights & Architecture (`deepseek-ai/DeepSeek-OCR-2`):** [Apache License 2.0](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert/blob/main/LICENSE), **`Copyright (c) 2023 DeepSeek`**.
+- **Upstream Model Weights & Architecture (`deepseek-ai/DeepSeek-OCR-2`):** [Apache License 2.0](https://huggingface.co/karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-LM/blob/main/LICENSE) (byte-identical to upstream [`deepseek-ai/DeepSeek-OCR-2/LICENSE.txt`](https://huggingface.co/deepseek-ai/DeepSeek-OCR-2/blob/main/LICENSE.txt)), **`Copyright (c) 2023 DeepSeek`**.
 - **Modifications Made in This Distribution:** Converted weights to LiteRT-LM `.litertlm` format (FP16 `DeepEncoderV2` weights with adaptive max-normalized FP16 RMSNorm, INT4-b32 or INT8-ch sparse `CUSTOM "moe"` decoder weights, INT8-ch or INT4-b32 vocabulary weights, precomputed FP32 NeoX RoPE table, and `FastVlm 1024×1024` `LlmMetadataProto`).
-- **Conversion Tooling & Helper Script (`run_ocr2.py`, `deepseek-ocr-litert`):** [Apache License 2.0](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert/blob/main/LICENSE). See [`THIRD_PARTY_NOTICES.md`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert/blob/main/THIRD_PARTY_NOTICES.md) for complete third-party attribution.
+- **Conversion Tooling & Helper Script (`run_ocr2.py`, `deepseek-ocr-litert`):** [Apache License 2.0](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert/blob/main/LICENSE). See [`THIRD_PARTY_NOTICES.md`](https://huggingface.co/karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-LM/blob/main/THIRD_PARTY_NOTICES.md) for complete third-party attribution.
+
+---
+
+## Citation
+
+If you use these converted DeepSeek-OCR-2 weights, please cite the upstream DeepSeek-OCR papers:
+
+```bibtex
+@article{wei2025deepseek,
+  title={DeepSeek-OCR: Contexts Optical Compression},
+  author={Wei, Haoran and Sun, Yaofeng and Li, Yukun},
+  journal={arXiv preprint arXiv:2510.18234},
+  year={2025}
+}
+@article{wei2026deepseek,
+  title={DeepSeek-OCR 2: Visual Causal Flow},
+  author={Wei, Haoran and Sun, Yaofeng and Li, Yukun},
+  journal={arXiv preprint arXiv:2601.20552},
+  year={2026}
+}
+```

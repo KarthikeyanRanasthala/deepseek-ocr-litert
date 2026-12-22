@@ -5,8 +5,9 @@ Standalone, direct-from-checkpoint, architecture-level **LiteRT / LiteRT-LM** co
 - **`deepseek-ai/DeepSeek-OCR-2`** (`DeepEncoderV2` `1024×1024` SAM ViT-B + Qwen2-0.5B causal flow + sparse MoE decoder, **4K / 8K** single-view single-page global OCR — Milestone 8A, verified on macOS M4 Pro GPU/CPU, Chrome WebGPU, physical iPhone 15 Metal GPU, and physical OnePlus Pad Lite CPU + Mali-G57 OpenCL GPU)
 
 > **Core Project Direction:** We build optimized `.litertlm` artifacts and reproducible conversion tooling targeting **Google's unmodified official LiteRT-LM runtimes** (`litert-lm==0.21.0`, `litertlm-android:0.21.0`, `CLiteRTLM.xcframework v0.21.0`, `@litert-lm/core@0.22.0-nightly.20261220`) — **not** another custom inference runtime or SDK wrapper.  
-> **Prebuilt `.litertlm` Models (v0.1.0):** Download all 10 validated desktop, browser, and mobile artifacts + SHA-256 checksums on Hugging Face: **[`karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM`](https://huggingface.co/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM)**.  
-> **Live In-Browser WebGPU Demo:** Try it directly in Chrome/Edge WebGPU on Hugging Face Spaces: **[`karthikeyan-ranasthala/Unlimited-SVG-LiteRT-WebGPU`](https://huggingface.co/spaces/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-WebGPU)**.
+> **Prebuilt `.litertlm` Models:**
+> - **`Unlimited-SVG` (v0.1.0, 10 artifacts):** [`karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM`](https://huggingface.co/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM) · **Live WebGPU Demo:** [`karthikeyan-ranasthala/Unlimited-SVG-LiteRT-WebGPU`](https://huggingface.co/spaces/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-WebGPU)
+> - **`DeepSeek-OCR-2` (Milestone 8A, 4 artifacts):** [`karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-LM`](https://huggingface.co/karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-LM) · **Live WebGPU Demo:** [`karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-WebGPU`](https://huggingface.co/spaces/karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-WebGPU)
 
 ---
 
@@ -126,7 +127,9 @@ uv run python scripts/build_unlimited_svg.py \
     --out /tmp/play_icon.svg
   ```
   *(When `--max-num-tokens` and `--max-output-tokens` are omitted, `examples/generate_svg.py` auto-detects native `max_context_tokens` from `.litertlm` metadata and defaults `max_output_tokens` to `max_num_tokens - 1200`.)*
-- **Browser WebGPU Demo (`@litert-lm/core@0.22.0-nightly.20261220`):** [examples/browser/](examples/browser/) ([live HF Static Space](https://huggingface.co/spaces/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-WebGPU)) — 7 clickable examples, drag/drop/paste upload, cached model presets with download progress, streaming sanitized SVG preview & compare slider, live metrics, copy & SVG download.
+- **Browser WebGPU Demos (`@litert-lm/core@0.22.0-nightly.20261220`):**
+  - `Unlimited-SVG`: [examples/browser/](examples/browser/) ([live HF Static Space](https://huggingface.co/spaces/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-WebGPU)) — 7 clickable examples, drag/drop/paste upload, cached model presets with download progress, streaming sanitized SVG preview & compare slider, live metrics, copy & SVG download.
+  - `DeepSeek-OCR-2`: [examples/browser-ocr2/](examples/browser-ocr2/) ([live HF Static Space](https://huggingface.co/spaces/karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-WebGPU)) — 5 bundled document examples, 5 official prompt modes + custom prompt, 1024×1024 letterbox preprocessing, XSS-safe Markdown/table renderer, interactive `<|det|>` layout overlay, and raw export.
 - **iOS Physical Device App (`CLiteRTLM.xcframework v0.21.0`):** [examples/ios/](examples/ios/) — single-fixture smoke verified on physical iPhone 15 Metal GPU.
 - **Android Physical Device App (`litertlm-android:0.21.0`):** [examples/android/](examples/android/) — single-fixture smoke verified on physical iQOO Z10R & OnePlus Pad Lite (CPU + Mali OpenCL GPU).
 
@@ -154,7 +157,7 @@ Verified directly against Baidu's PyTorch reference (`modeling_unlimitedsvg.py`,
 - `src/deepseek_ocr_litert/` — Reusable architecture modules: `config.py`, `moe_implementations.py`, `sparse_decoder.py`, `vision_encoder.py`, `vision_export.py`, `litert_runner.py`, `parity.py`, `svg_validation.py`, `visual_eval.py`.
 - `scripts/` — End-to-end preset builder (`build_unlimited_svg.py`), decoder builder (`build_sparse_decoder.py`), M1 RoPE repair (`repair_rope_gpu.py`), 50-image dataset fetcher (`fetch_bench_50.py`), physical device runners (`run_ios_device_bench.sh`, `run_android_device_bench.sh`), browser smoke test (`smoke_test_browser_demo.mjs`), aligned rescorer (`rescore_all_saved_svgs.py`), and 50-image adaptive benchmark suite (`benchmark_50img_longctx.py`).
 - `benchmarks/` — Committed machine-independent 50-image SHA-256 manifest ([unlimited_svg_bench_50_manifest.json](benchmarks/unlimited_svg_bench_50_manifest.json)).
-- `examples/` — Minimal official-SDK integrations: [generate_svg.py](examples/generate_svg.py), [browser/](examples/browser/), [ios/](examples/ios/), [android/](examples/android/).
+- `examples/` — Minimal official-SDK integrations: [generate_svg.py](examples/generate_svg.py), [run_ocr2.py](examples/run_ocr2.py), [browser/](examples/browser/), [browser-ocr2/](examples/browser-ocr2/), [ios/](examples/ios/), [android/](examples/android/).
 - `tests/` — Automated numerical parity, `<= 96 MiB` preset buffer audit, vision export, sparse decoder, SVG quality, aligned visual evaluation, RoPE repair, and multi-turn reliability suites (`uv run pytest -ra`).
 - **Engineering Documentation:**
   - [PROGRESS.md](PROGRESS.md) — Milestone tracker & verified checkpoints
@@ -166,8 +169,8 @@ Verified directly against Baidu's PyTorch reference (`modeling_unlimitedsvg.py`,
   - [docs/decisions.md](docs/decisions.md) — Architecture Decision Records (`ADR-001` – `ADR-013`)
   - [docs/blockers.md](docs/blockers.md) — Tracked upstream LiteRT / LiteRT-LM blockers & mitigations
   - [docs/releases/v0.1.0.md](docs/releases/v0.1.0.md) — Final `v0.1.0` release notes
-  - [docs/upstream/](docs/upstream/) — Publication-ready HF model cards (`Unlimited-SVG` & draft `DeepSeek-OCR-2`), immutable SHA-256 checksums (`checksums.txt`, `SHA256SUMS.release.txt`, `SHA256SUMS.deepseek-ocr-2.txt`), and 3 filed `google-ai-edge/LiteRT` bug reports ([`#13457`](https://github.com/google-ai-edge/LiteRT/issues/13457), [`#13458`](https://github.com/google-ai-edge/LiteRT/issues/13458), [`#13459`](https://github.com/google-ai-edge/LiteRT/issues/13459))
-  - [examples/run_ocr2.py](examples/run_ocr2.py) & [scripts/build_deepseek_ocr2.py](scripts/build_deepseek_ocr2.py) — Standalone `DeepSeek-OCR-2` converter and official-SDK streaming OCR CLI (`0.55 s` warm TTFT, `219.0–246.5 tok/s` native GPU on M4 Pro [`99.02%` 5-doc char sim on `8k-int4_b32`]; `208.9 chunks/s` in Chrome WebGPU; verified on physical iPhone 15 Metal GPU & OnePlus Pad Lite CPU/Mali-G57 OpenCL)
+  - [docs/upstream/](docs/upstream/) — Publication-ready HF model cards (`Unlimited-SVG` & `DeepSeek-OCR-2`), immutable SHA-256 checksums (`checksums.txt`, `SHA256SUMS.release.txt`, `SHA256SUMS.deepseek-ocr-2.txt`), and 3 filed `google-ai-edge/LiteRT` bug reports ([`#13457`](https://github.com/google-ai-edge/LiteRT/issues/13457), [`#13458`](https://github.com/google-ai-edge/LiteRT/issues/13458), [`#13459`](https://github.com/google-ai-edge/LiteRT/issues/13459))
+  - [examples/run_ocr2.py](examples/run_ocr2.py), [examples/browser-ocr2/](examples/browser-ocr2/), & [scripts/build_deepseek_ocr2.py](scripts/build_deepseek_ocr2.py) — Standalone `DeepSeek-OCR-2` converter, official-SDK streaming OCR CLI, and Chrome WebGPU Static Space (`0.55 s` warm TTFT, `219.0–246.5 tok/s` native GPU on M4 Pro [`99.02%` 5-doc char sim on `8k-int4_b32`]; `208.9 chunks/s` in Chrome WebGPU; verified on physical iPhone 15 Metal GPU & OnePlus Pad Lite CPU/Mali-G57 OpenCL)
 
 ---
 
