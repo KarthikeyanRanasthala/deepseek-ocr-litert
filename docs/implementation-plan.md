@@ -21,13 +21,13 @@ Roadmap for reusable **DeepSeek-OCR VLM family** (`baidu/Unlimited-SVG`, `deepse
 
 ## Recommended Next Engineering Milestone (Milestone 8)
 
-1. **External Publication & Upstream Contributions (Pending Explicit User Approval):**
-   - Publish `v0.1.0` GitHub repository & Hugging Face model artifacts + SHA-256 checksums once user approves.
-   - Submit the four independently verified upstream issue drafts & patch under `docs/upstream/`:
-     - `externalize_tflite_flatbuffer.py` externalized `FLOAT32` `EMBEDDING_LOOKUP` GPU failure + verified patch (`google-ai-edge/LiteRT` & `LiteRT-LM`).
-     - `GpuOptions.constant_tensor_sharing=False` breaking quantized `CUSTOM "moe"` on Metal (`google-ai-edge/LiteRT`).
-     - `WeightLoader::UploadWeightsOnWeb` mixed inline+external sections bug (`google-ai-edge/LiteRT` primary / `LiteRT-LM` WebGPU consumer).
-     - WebGPU main-decoder host-memory release optimization request (`google-ai-edge/LiteRT-LM` WebGPU).
+1. **External Publication & Upstream Contributions — COMPLETED (`v0.1.0`):**
+   - Published `v0.1.0` on GitHub ([`KarthikeyanRanasthala/deepseek-ocr-litert`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert)), Hugging Face Models ([`karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM`](https://huggingface.co/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM)), and Hugging Face Static Spaces ([`karthikeyan-ranasthala/Unlimited-SVG-LiteRT-WebGPU`](https://huggingface.co/spaces/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-WebGPU)).
+   - Filed 3 independently verified bug reports on `google-ai-edge/LiteRT`:
+     - [`google-ai-edge/LiteRT#13457`](https://github.com/google-ai-edge/LiteRT/issues/13457) — Quantized `CUSTOM "moe"` silent all-zeros (INT8) and compilation failure (INT4) with default `constant_tensor_sharing=False`.
+     - [`google-ai-edge/LiteRT#13458`](https://github.com/google-ai-edge/LiteRT/issues/13458) — WebGPU `UploadWeightsOnWeb` failure when inline quantized shared weights coexist with external weights (`106 KB` dense reproducer).
+     - [`google-ai-edge/LiteRT#13459`](https://github.com/google-ai-edge/LiteRT/issues/13459) — GPU delegate rejection of externalized `FLOAT32` `EMBEDDING_LOOKUP` weights produced by LiteRT's externalizer.
+   - Archived Draft #4 (`upstream-issue-webgpu-decoder-host-memory.md`) and legacy `externalize_tflite_flatbuffer.patch` locally (not submitted after upstream source audit).
 2. **Optional Mobile Vision Latency Optimization (`1024 × 1024` Fast Mobile Variant) & Expanded Physical Mobile Eval:**
    - On physical Android hardware, `2048 × 2048` DeepEncoder accounts for `77–81%` of end-to-end wall time (`79.7–86.6 s` Mali-G615 GPU, `181.1–184.8 s` Mali-G57 GPU) while sparse MoE decode already achieves `8.3–13.7 tok/s`.
    - Evaluate an optional `1024 × 1024` (`273`-token, `4×` fewer SAM patches) vision profile and publish exact aligned SSIM/PSNR/text-fidelity trade-offs alongside the full-resolution `2048 × 2048` default.

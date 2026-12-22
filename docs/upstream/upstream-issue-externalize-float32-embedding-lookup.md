@@ -1,47 +1,44 @@
-# Upstream Issue Draft: `externalize_tflite_flatbuffer.py` Externalizes `FLOAT32` `EMBEDDING_LOOKUP` Weights Rejected by ML Drift GPU Delegate
+# GPU delegate rejects externalized FLOAT32 EMBEDDING_LOOKUP weights produced by LiteRT's externalizer
 
-> **Status:** Draft prepared locally — NOT submitted externally (awaiting approval).  
-> **Target Repositories:**
-> - Primary: `google-ai-edge/LiteRT` (`litert/tools/externalize_tflite_flatbuffer.py`, `ml_drift_delegate/tflite/support/support_embedding_lookup.cc`, `ml_drift_delegate/tflite/convert/convert_embedding_lookup.cc`)
-> - Mirror copy: `google-ai-edge/LiteRT-LM` (`python/litert_lm_builder/externalize_tflite_flatbuffer.py`)
-> - Related open issue: `google-ai-edge/LiteRT#13133`
-
----
+> **Filed Upstream:** [`google-ai-edge/LiteRT#13459`](https://github.com/google-ai-edge/LiteRT/issues/13459) (filed 2026-12-22; legacy local `externalize_tflite_flatbuffer.patch` archived and NOT submitted)
 
 ## Summary
 
-`litert/tools/externalize_tflite_flatbuffer.py` (and its bundled copy in `litert-lm-builder==0.21.0`) externalizes eligible constant `EMBEDDING_LOOKUP` weight tensors (`inputs[1]` with `> num_elements_threshold` elements, excluding subgraph inputs, biases, variable tensors, already-external tensors, and empty buffers), **regardless of tensor dtype**.
+LiteRT's weight externalizer ([`litert/tools/externalize_tflite_flatbuffer.py#L262-L285`](https://github.com/google-ai-edge/LiteRT/blob/f9c19c65a397131bc688452eb20e307de9a30b4c/litert/tools/externalize_tflite_flatbuffer.py#L262-L285), mirrored in `LiteRT-LM`'s `python/litert_lm_builder/externalize_tflite_flatbuffer.py`) externalizes constant `EMBEDDING_LOOKUP` weight tensors (`inputs[1]` with `> num_elements_threshold` elements) **regardless of tensor dtype**, including unquantized `FLOAT32` tables such as RoPE sin/cos lookup tables (e.g., `FLOAT32[8192, 256]`, `8.39 MB`).
 
-However, ML Drift's GPU delegate paths only support external/shared `EMBEDDING_LOOKUP` weights for quantized (`INT2`, `INT4`, `INT8`) tables and fail or abort on externalized `FLOAT32` weights (see also `google-ai-edge/LiteRT#13133`):
+However, ML Drift's GPU delegate does not support externalized `FLOAT32` `EMBEDDING_LOOKUP` weights:
 
-1. **ML Drift legacy `GraphFloat32` GPU delegate** (reproduced on `ai-edge-litert==2.4.1` Metal and `litert-lm==0.21.0` Dawn WebGPU-over-Metal on Apple M4 Pro):
+1. **Default legacy `GraphFloat32` GPU delegate (reproduced live):**
    - Inline `FLOAT32` `EMBEDDING_LOOKUP` compiles with `is_fully_accelerated() == True`.
-   - Externalized `FLOAT32` `EMBEDDING_LOOKUP` is rejected with:
+   - Externalized `INT8` `EMBEDDING_LOOKUP` (control) compiles with `is_fully_accelerated() == True`.
+   - Externalized `FLOAT32` `EMBEDDING_LOOKUP` is rejected by design in [`ml_drift_delegate/tflite/model_builder.cc#L3567-L3574`](https://github.com/google-ai-edge/LiteRT/blob/f9c19c65a397131bc688452eb20e307de9a30b4c/ml_drift_delegate/tflite/model_builder.cc#L3567-L3574) (`"Parse() copies these at build time; runtime weights have no data yet"`, see also PR `#11497`) with:
      ```text
      ERROR: Following operations are not supported by GPU delegate:
      EMBEDDING_LOOKUP: EMBEDDING_LOOKUP: Float32 weights must be a constant tensor.
      ```
-     causing partial CPU fallback and failing single-delegate GPU compilation (`Hint fully delegated to single delegate is set, but the graph is not fully delegated` / `Some ops are not accelerated`).
-2. **ML Drift IR converter** (source inspection on `google-ai-edge/LiteRT` `main`; also tracked in `LiteRT#13133`):
-   - `IsEmbeddingLookupSupported` (`ml_drift_delegate/tflite/support/support_embedding_lookup.cc:91–153`) accepts `kTfLiteFloat32` without checking whether the weights are external/shared. (Note: `support_embedding_lookup.cc:91–153` does **not** accept `kTfLiteFloat16` weights at all, inline or external, so this issue applies specifically to `FLOAT32`.)
-   - `ConvertEmbeddingLookup` (`ml_drift_delegate/tflite/convert/convert_embedding_lookup.cc:207–235`) then enters the shared/external buffer branch and aborts with `ABSL_LOG(FATAL)` for `kTfLiteFloat32`:
-     ```cpp
-     ABSL_LOG(FATAL) << "EMBEDDING_LOOKUP: Unsupported external weights type: "
-                     << weights_tensor->type;
-     ```
+     which breaks GPU-only / single-delegate compilation (`Some ops are not accelerated`).
+2. **Non-default IR pipeline (`use_ir_model = true`, source inspection only):**
+   - `use_ir_model` defaults to `false` ([`ml_drift_delegate/delegate/delegate_options.h#L340`](https://github.com/google-ai-edge/LiteRT/blob/f9c19c65a397131bc688452eb20e307de9a30b4c/ml_drift_delegate/delegate/delegate_options.h#L340)).
+   - On that path, [`IsEmbeddingLookupSupported` (`support_embedding_lookup.cc#L91-L153`)](https://github.com/google-ai-edge/LiteRT/blob/f9c19c65a397131bc688452eb20e307de9a30b4c/ml_drift_delegate/tflite/support/support_embedding_lookup.cc#L91-L153) accepts `kTfLiteFloat32` without checking whether the weights are external/shared, while [`ConvertEmbeddingLookup` (`convert_embedding_lookup.cc#L207-L235`)](https://github.com/google-ai-edge/LiteRT/blob/f9c19c65a397131bc688452eb20e307de9a30b4c/ml_drift_delegate/tflite/convert/convert_embedding_lookup.cc#L207-L235) calls `ABSL_LOG(FATAL)` for non-integer shared/external weights (`"EMBEDDING_LOOKUP: Unsupported external weights type"`).
 
----
+**Relation to `#13133` (related, distinct):** Item 3 of `#13133` reported an abort on an *inline* `FLOAT32` embedding table with constant tensor sharing enabled, and the author's December 14 retest confirmed that inline abort no longer reproduces on `2.4.1` and nightly. This report isolates a **distinct mismatch on actual externalized `FLOAT32` buffers** produced by `externalize_tflite_flatbuffer.py`, which still fails on `2.4.1`, `2.5.0`, and `2.6.0.dev20261221`.
 
-## Real-World Impact
+## Environment
 
-Any `.litertlm` decoder packaged with default externalization (`weights_in_model_graph=False`, the OSS default in `litert-lm-builder`) that contains an unquantized `FLOAT32` `EMBEDDING_LOOKUP` table with `> 256` elements — most commonly FP32 RoPE sin/cos lookup tables (e.g., `FLOAT32[8192, 256]`, `8.39 MB`) or unquantized positional/token embeddings (`LiteRT#13133`) — fails GPU single-delegate compilation on stock `litert-lm`, whereas keeping that single `FLOAT32` lookup table inline restores 100% single-delegate GPU execution (`0` CPU-fallback ops).
+- **Hardware:** Apple MacBook Pro M4 Pro (20-core Metal GPU, 48 GB unified memory)
+- **OS:** macOS 27.3 (`Darwin 27.3.0 arm64`)
+- **Verified `ai-edge-litert` versions (all reproduce identically):**
+  - `ai-edge-litert==2.4.1`
+  - `ai-edge-litert==2.5.0` (latest stable)
+  - `ai-edge-litert-nightly==2.6.0.dev20261221`
+- **Export / packaging stack:** `litert-torch==0.11.1`, `litert-quantizer==0.12.0`, `litert-lm-builder==0.21.0`, `torch==2.14.1`, Python `3.12.16`
 
----
+## Minimal Self-Contained Reproducer
 
-## Minimal Self-Contained Reproduction
+Includes both the inline `FLOAT32` baseline and an externalized `INT8` control proving that externalization itself works for quantized `EMBEDDING_LOOKUP` tables:
 
 ```bash
-pip install ai-edge-litert==2.4.1 litert-torch==0.11.1 litert-lm-builder==0.21.0
+pip install ai-edge-litert==2.5.0 litert-torch==0.11.1 litert-quantizer==0.12.0 litert-lm-builder==0.21.0
 ```
 
 ```python
@@ -55,6 +52,8 @@ import torch.nn.functional as F
 from ai_edge_litert import compiled_model as cm
 from litert_lm_builder import externalize_tflite_flatbuffer as ext_mod
 from litert_lm_builder import tflite_schema_py_generated as schema
+from litert_quantizer import quantizer as qlib
+from litert_quantizer import qtyping, recipe as recipe_lib, recipe_manager
 
 
 class TinyRopeLookup(nn.Module):
@@ -74,25 +73,37 @@ x = torch.randn(4, 64)
 
 with tempfile.TemporaryDirectory() as td:
     td_path = Path(td)
-    inline_tflite = td_path / "rope_inline.tflite"
-    litert_torch.convert(model, (pos_ids, x)).export(str(inline_tflite))
+    fp32_inline = td_path / "rope_fp32_inline.tflite"
+    litert_torch.convert(model, (pos_ids, x)).export(str(fp32_inline))
 
-    ext_dir = td_path / "ext"
-    ext_mod.externalize(
-        input_model=inline_tflite,
-        output_dir=ext_dir,
-        group_name="tflite_weights",
-        num_elements_threshold=256,
+    # INT8-quantized control (proves externalized EMBEDDING_LOOKUP works for quantized weights)
+    int8_inline = td_path / "rope_int8_inline.tflite"
+    rm = recipe_manager.RecipeManager()
+    rm.add_dynamic_config(
+        regex=".*",
+        operation_name=recipe_lib.TFLOperationName.EMBEDDING_LOOKUP,
+        num_bits=8,
+        granularity=qtyping.QuantGranularity.CHANNELWISE,
     )
-    ext_tflite = ext_dir / "model.tflite"
-    fb = schema.ModelT.InitFromPackedBuf(ext_tflite.read_bytes(), 0)
-    print(f"After externalize(): externalBuffers={len(fb.externalBuffers or [])}")
+    qt = qlib.Quantizer(str(fp32_inline))
+    qt.load_quantization_recipe(rm.get_quantization_recipe())
+    qt.quantize().export_model(str(int8_inline), overwrite=True)
+
+    ext_fp32_dir, ext_int8_dir = td_path / "ext_fp32", td_path / "ext_int8"
+    ext_mod.externalize(fp32_inline, ext_fp32_dir, group_name="tflite_weights", num_elements_threshold=256)
+    ext_mod.externalize(int8_inline, ext_int8_dir, group_name="tflite_weights", num_elements_threshold=256)
+
+    fp32_ext = ext_fp32_dir / "model.tflite"
+    int8_ext = ext_int8_dir / "model.tflite"
+    for name, p in [("fp32_ext", fp32_ext), ("int8_ext", int8_ext)]:
+        fb = schema.ModelT.InitFromPackedBuf(p.read_bytes(), 0)
+        print(f"{name}: externalBuffers={len(fb.externalBuffers or [])}")
 
     opts = cm.Options(
         hardware_accelerators=cm.HardwareAccelerator.GPU,
         gpu_options=cm.GpuOptions(constant_tensor_sharing=True),
     )
-    for label, path in [("inline", inline_tflite), ("externalized", ext_tflite)]:
+    for label, path in [("fp32_inline", fp32_inline), ("int8_ext", int8_ext), ("fp32_ext", fp32_ext)]:
         try:
             compiled = cm.CompiledModel.from_file(str(path), options=opts)
             print(f"{label:12s} -> is_fully_accelerated={compiled.is_fully_accelerated()}")
@@ -101,54 +112,33 @@ with tempfile.TemporaryDirectory() as td:
             print(f"{label:12s} -> {type(exc).__name__}: {exc}")
 ```
 
-### Verified Output (Apple M4 Pro, macOS 27.3 `arm64`, `ai-edge-litert==2.4.1`, `litert-lm-builder==0.21.0`)
+### Verified Output (Apple M4 Pro; reproduces identically on `2.4.1`, `2.5.0`, and `2.6.0.dev20261221`)
 
 ```text
-After externalize(): externalBuffers=1
-inline       -> is_fully_accelerated=True
+fp32_ext: externalBuffers=1
+int8_ext: externalBuffers=1
+fp32_inline  -> is_fully_accelerated=True
+int8_ext     -> is_fully_accelerated=True
 ERROR: Following operations are not supported by GPU delegate:
 EMBEDDING_LOOKUP: EMBEDDING_LOOKUP: Float32 weights must be a constant tensor.
 1 operations will run on the GPU, and the remaining 1 operations will run on the CPU.
-externalized -> RuntimeError: ERROR: [./litert/cc/litert_compiled_model.h:2090]
+fp32_ext     -> RuntimeError: ERROR: [./litert/cc/litert_compiled_model.h:2090]
 └ Some ops are not accelerated. Add kLiteRtHwAcceleratorCpu to the compilation accelerator set to allow using the CPU to run those.
 ```
 
----
+## Real-World Impact
 
-## Design Constraint for `externalize_tflite_flatbuffer.py`
+When packaging GPU-targeted `.litertlm` decoders with default externalization (`weights_in_model_graph=False`), any unquantized `FLOAT32` `EMBEDDING_LOOKUP` table exceeding 256 elements — most commonly FP32 RoPE sin/cos tables (e.g., `FLOAT32[8192, 256]`) — gets externalized automatically and causes GPU-only / single-delegate compilation to reject the op, whereas keeping that single `FLOAT32` table inline restores 100% GPU single-delegate acceleration. (CPU-backed / mixed-delegate configurations that permit CPU fallback or CPU weight restoration are not blocked.)
 
-A naive patch that unconditionally keeps *all* float `EMBEDDING_LOOKUP` tables inline would regress legitimate CPU and cross-model workflows because `externalize()` is backend-agnostic:
+## Expected Behavior & Suggested Direction
 
-1. **Large CPU `tf_lite_embedder` models:** A 256K-vocab FP32 token embedding table (e.g. `[256000, 2048]`) is `~2.1 GB`, which can exceed the `2 GiB` FlatBuffer size limit if forced inline.
-2. **Tied `EMBEDDING_LOOKUP` + `FULLY_CONNECTED` (`lm_head`) weights and `redirect_external_weights()`:** Models that tie token embeddings with `lm_head` rely on externalizing the shared payload so `redirect_external_weights()` can deduplicate it across `tf_lite_embedder` and `tf_lite_prefill_decode`.
+1. **Primary (C++ runtime in `google-ai-edge/LiteRT`):**
+   - Support external/shared `kTfLiteFloat32` weights in `EMBEDDING_LOOKUP` in both the legacy `GraphFloat32` parser ([`model_builder.cc#L3567-L3574`](https://github.com/google-ai-edge/LiteRT/blob/f9c19c65a397131bc688452eb20e307de9a30b4c/ml_drift_delegate/tflite/model_builder.cc#L3567-L3574)) and the IR converter ([`convert_embedding_lookup.cc#L207-L235`](https://github.com/google-ai-edge/LiteRT/blob/f9c19c65a397131bc688452eb20e307de9a30b4c/ml_drift_delegate/tflite/convert/convert_embedding_lookup.cc#L207-L235)).
+   - At minimum on the non-default IR path, reject external/shared `kTfLiteFloat32` in [`IsEmbeddingLookupSupported` (`support_embedding_lookup.cc#L144-L149`)](https://github.com/google-ai-edge/LiteRT/blob/f9c19c65a397131bc688452eb20e307de9a30b4c/ml_drift_delegate/tflite/support/support_embedding_lookup.cc#L144-L149) so delegation returns a recoverable error rather than calling `ABSL_LOG(FATAL)`.
+2. **Secondary (optional packaging policy if runtime support is deferred):**
+   - Because `externalize_tflite_flatbuffer.py` is backend-agnostic, changing its default unconditionally would regress CPU embedders (e.g., a `[256000, 2048]` FP32 embedding is `1.95 GiB` of payload alone, which combined with other model tensors can approach the `2 GiB` FlatBuffer limit) and cross-file weight deduplication / tied weights (including `FULLY_CONNECTED` and `odml.rotated_linear` ties).
+   - If a packaging guard is preferred alongside the existing `DEPTHWISE_CONV_2D` GPU inline guard ([`externalize_tflite_flatbuffer.py#L280-L285`](https://github.com/google-ai-edge/LiteRT/blob/f9c19c65a397131bc688452eb20e307de9a30b4c/litert/tools/externalize_tflite_flatbuffer.py#L280-L285)), keeping `externalize()`'s existing default and exposing an explicit opt-in forwarded only for GPU-targeted decoder graphs from `LitertLmFileBuilder` avoids regressing CPU embedders. Happy to contribute a PR with unit tests if maintainers prefer that approach.
 
----
+## Workaround
 
-## Two-Part Recommended Fix
-
-### Part 1 (Primary C++ Runtime Fix — `google-ai-edge/LiteRT`)
-Update ML Drift's `EMBEDDING_LOOKUP` support predicate and converter:
-- In `ml_drift_delegate/tflite/support/support_embedding_lookup.cc:91–153` (`IsEmbeddingLookupSupported`) and `ml_drift_delegate/tflite/convert/convert_embedding_lookup.cc:207–235` (`ConvertEmbeddingLookup`), **never `ABSL_LOG(FATAL)` on external/shared `kTfLiteFloat32` weights**:
-  - **Preferred:** Implement external/shared `kTfLiteFloat32` buffer upload in `ConvertEmbeddingLookup` (and the legacy `GraphFloat32` parser) so externalized `FLOAT32` tables run natively on GPU.
-  - **Minimum safety fix:** If external `kTfLiteFloat32` is intentionally unsupported, reject external/shared `kTfLiteFloat32` in `IsEmbeddingLookupSupported` so delegation falls back cleanly instead of aborting.
-
-### Part 2 (Safe, Bounded / Opt-In Packager Guard — `externalize_tflite_flatbuffer.py`)
-Until Part 1 ships across all GPU delegates (including legacy `GraphFloat32` builds), add a safe, size-bounded and tied-weight-aware guard in `_shareable_weight_tensor_indices()` / `externalize()` (see [externalize_tflite_flatbuffer.patch](externalize_tflite_flatbuffer.patch)):
-
-- Add `externalize_float_embedding_lookup: bool = False` and `max_inline_float_embedding_bytes: int = 64 * 1024 * 1024` (`64 MiB`).
-- When `externalize_float_embedding_lookup` is `False`, keep a `FLOAT32` `EMBEDDING_LOOKUP` weight tensor inline **only if**:
-  1. It is **not** tied to any `FULLY_CONNECTED` weight (neither by `(subgraph_idx, tensor_idx)` nor by shared positive `buffer` index across subgraphs), **and**
-  2. Its byte size is `<= max_inline_float_embedding_bytes` (`64 MiB` — easily covering `8–32 MiB` FP32 RoPE tables while leaving large `> 64 MiB` CPU float embedders externalized).
-- Quantized (`INT2`, `INT4`, `INT8`) `EMBEDDING_LOOKUP` tables, `FLOAT16` tables, FC-tied tables, `> 64 MiB` float embedders, and callers opting into `--externalize_float_embedding_lookup` continue to externalize and work with `redirect_external_weights()`.
-- *(Scope note: the automatic tied-weight check inspects shared tensors/buffers within a single FlatBuffer; small `<= 64 MiB` `FLOAT32` embeddings tied across separate `embedder` and `decoder` FlatBuffers remain governed by the explicit `--externalize_float_embedding_lookup` opt-in for cross-file deduplication.)*
-- *(Maintainer policy note: `externalize_float_embedding_lookup=False` with the `64 MiB` + non-FC-tied guard mirrors the existing `externalize_moe_weights=False` default in the same file; alternatively, maintainers can default `externalize_float_embedding_lookup=True` in `externalize()` and opt out only for GPU-targeted decoder graphs in `litert_lm_builder`.)*
-
-### Verification Plan for Upstream PR
-1. Verify `externalize_tflite_flatbuffer.patch` applies cleanly to `litert/tools/externalize_tflite_flatbuffer.py` and `python/litert_lm_builder/externalize_tflite_flatbuffer.py` (`patch --dry-run --fuzz=0` and `git apply --check` both pass).
-2. Unit tests covering:
-   - Small untied `FLOAT32` `EMBEDDING_LOOKUP` RoPE table stays inline (`<= 64 MiB`),
-   - Quantized `{INT2, INT4, INT8}` (and `FLOAT16`) `EMBEDDING_LOOKUP` still externalizes,
-   - Tied `FLOAT32` `EMBEDDING_LOOKUP` + `FULLY_CONNECTED` (same tensor index or shared buffer across subgraphs) still externalizes,
-   - Huge `> 64 MiB` `FLOAT32` embedder and explicit `externalize_float_embedding_lookup=True` externalize and preserve `redirect_external_weights()`,
-   - `<= 256`-element threshold, multi-subgraph sharing, and unaffected `FULLY_CONNECTED`/`CONV_2D`/`DEPTHWISE_CONV_2D` behavior.
-3. End-to-end GPU compilation test verifying `TinyRopeLookup` above passes `is_fully_accelerated() == True` after `externalize()`.
+Keep untied `FLOAT32` `EMBEDDING_LOOKUP` tables inline (either by packing with `weights_in_model_graph=True` or restoring those specific buffers inline when targeting GPU single-delegate execution).

@@ -1,8 +1,12 @@
-# Upstream Feature / Optimization Request (`google-ai-edge/LiteRT-LM`): Release Main Decoder Host Memory After WebGPU Compilation (Mirroring Vision Encoder Weight Release)
+# [ARCHIVED — NOT FILED] Upstream Feature / Optimization Request (`google-ai-edge/LiteRT-LM`): Release Main Decoder Host Memory After WebGPU Compilation
 
-> **Status:** Local draft — NOT submitted externally (awaiting approval).  
-> **Target Repository:** `google-ai-edge/LiteRT-LM` (`@litert-lm/core` WebGPU runtime)  
-> **Related Bug Report:** [upstream-issue-webgpu-upload-weights-and-host-memory.md](upstream-issue-webgpu-upload-weights-and-host-memory.md) (`WeightLoader::UploadWeightsOnWeb` mixed-section failure, which currently forces all-inline `.litertlm` packaging on WebGPU)
+> **Status:** **ARCHIVED — NOT FILED UPSTREAM** (withheld after source audit against `google-ai-edge/LiteRT-LM` commit [`fc17a813`](https://github.com/google-ai-edge/LiteRT-LM/commit/fc17a81321127fa4c75e377980af1991c6f475a2)).  
+> **Why withheld:**
+> 1. **Debunked `ReleaseWeights` premise:** Direct inspection of [`runtime/components/model_resources_streaming.cc#L354-L368`](https://github.com/google-ai-edge/LiteRT-LM/blob/fc17a81321127fa4c75e377980af1991c6f475a2/runtime/components/model_resources_streaming.cc#L354-L368) and [`model_resources_streaming.h#L284-L325`](https://github.com/google-ai-edge/LiteRT-LM/blob/fc17a81321127fa4c75e377980af1991c6f475a2/runtime/components/model_resources_streaming.h#L284-L325) proved that `ModelResourcesStreaming::ReleaseWeights()` only erases external `TFLiteWeights` storage and does **not** touch inline `model_buffers_` (the vision release log line prints even when an all-inline package has zero external storage to reclaim).
+> 2. **External decoder streaming already exists:** [`runtime/core/engine_advanced_impl.cc#L1034-L1043`](https://github.com/google-ai-edge/LiteRT-LM/blob/fc17a81321127fa4c75e377980af1991c6f475a2/runtime/core/engine_advanced_impl.cc#L1034-L1043) already streams external decoder weights during GPU compilation; the real blocker preventing external weight streaming on WebGPU is the mixed inline+external quantized weight bug filed separately in [upstream-issue-webgpu-upload-weights-and-host-memory.md](upstream-issue-webgpu-upload-weights-and-host-memory.md).
+> 3. **Measurement attribution caveats & existing issue:** Existing [`google-ai-edge/LiteRT#13030`](https://github.com/google-ai-edge/LiteRT/issues/13030) already tracks WebGPU Wasm heap retention. Additionally, the 7-process Chrome measurements below used 500 ms polling (RSS recorded at peak `phys_footprint`, final reading taken after `engine.close()`) and cannot distinguish live model allocations from reusable Wasm heap capacity or GPU staging buffers. Reconsider only after the `UploadWeightsOnWeb` bug lands and per-stage Wasm heap (`HEAPU8.byteLength`) vs GPU process allocation profiling is captured.
+>
+> *(Preserved below for local benchmark record only.)*
 
 ---
 

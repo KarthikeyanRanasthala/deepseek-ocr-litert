@@ -164,7 +164,7 @@ Verified directly against Baidu's PyTorch reference (`modeling_unlimitedsvg.py`,
   - [docs/decisions.md](docs/decisions.md) — Architecture Decision Records (`ADR-001` – `ADR-012`)
   - [docs/blockers.md](docs/blockers.md) — Tracked upstream LiteRT / LiteRT-LM blockers & mitigations
   - [docs/releases/v0.1.0.md](docs/releases/v0.1.0.md) — Final `v0.1.0` release notes
-  - [docs/upstream/](docs/upstream/) — Publication-ready HF model card, immutable SHA-256 checksums (`checksums.txt` & `SHA256SUMS.release.txt`), and 4 upstream issue drafts + verified patch
+  - [docs/upstream/](docs/upstream/) — Publication-ready HF model card, immutable SHA-256 checksums (`checksums.txt` & `SHA256SUMS.release.txt`), and 3 filed `google-ai-edge/LiteRT` bug reports ([`#13457`](https://github.com/google-ai-edge/LiteRT/issues/13457), [`#13458`](https://github.com/google-ai-edge/LiteRT/issues/13458), [`#13459`](https://github.com/google-ai-edge/LiteRT/issues/13459))
 
 ---
 

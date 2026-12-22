@@ -1,39 +1,35 @@
-# Upstream Issue Draft: `google-ai-edge/LiteRT` — Quantized `CUSTOM "moe"` Silently Outputs Zeros (INT8) or Fails Delegate Compilation in `merge_nodes.cc:668` (INT4) When `GpuOptions.constant_tensor_sharing=False`
+# [Metal] Quantized CUSTOM moe silently returns all zeros for INT8 and fails compilation for INT4 with default constant_tensor_sharing=False
 
-> **Status:** Local draft — NOT published or submitted (awaiting user approval).  
-> **Verification Scope:** Executed live against PyPI wheels (`ai-edge-litert==2.4.1` / `libLiteRtMetalAccelerator.dylib`, `litert-torch==0.11.1`, `litert-quantizer==0.12.0`) on Apple M4 Pro; checked against `google-ai-edge/LiteRT` `main` by source inspection only (not live-executed from `main` source).  
-> **Target Repository:** `google-ai-edge/LiteRT` (ML Drift Metal GPU Delegate / `ai-edge-litert`)
-
----
+> **Filed Upstream:** [`google-ai-edge/LiteRT#13457`](https://github.com/google-ai-edge/LiteRT/issues/13457) (filed 2026-12-22)
 
 ## Summary
 
-When running a single-subgraph `.tflite` containing a quantized `CUSTOM "moe"` op (`litert_torch.generative.layers.moe.moe_experts(..., activation="silu")`, quantized via `litert-quantizer==0.12.0` with `quantized_dimensions=(0, 1)`) on Apple Silicon Metal GPU via `ai_edge_litert.CompiledModel` (`ai-edge-litert==2.4.1`, `libLiteRtMetalAccelerator.dylib`):
+When compiling and running a `.tflite` model containing a quantized `CUSTOM "moe"` op (`litert_torch.generative.layers.moe.moe_experts(..., activation="silu")`, quantized via `litert-quantizer` with `quantized_dimensions=(0, 1)`) on Apple Silicon Metal GPU via `ai_edge_litert.CompiledModel`:
 
-1. With the default **`GpuOptions(constant_tensor_sharing=False)`**:
+1. With the default **`GpuOptions(constant_tensor_sharing=False)`** ([`gpu_options.py#L26`](https://github.com/google-ai-edge/LiteRT/blob/f9c19c65a397131bc688452eb20e307de9a30b4c/litert/python/litert_wrapper/compiled_model_wrapper/gpu_options.py#L26)):
    - **FP32 `CUSTOM "moe"` (control)** passes with `is_fully_accelerated() == True` and matches the PyTorch reference (`cos = 1.000000`, `max_err = 2.05e-08`).
-   - **INT8 channelwise (`int8`) `CUSTOM "moe"`** compiles and reports `is_fully_accelerated() == True`, but **silently returns all exact zeros** (`np.count_nonzero(y) == 0 / 512`, `max_abs(y) == 0.0`, as if quantized constant weights were never uploaded/bound to the Metal kernel).
-   - **INT4 channelwise / blockwise-32 / blockwise-128 (`int4`) `CUSTOM "moe"`** fails delegate compilation cleanly with a caught C++ `NOT_FOUND` error inside ML Drift's `merge_nodes.cc:668` (surfaced in Python as `RuntimeError: ERROR: [./litert/cc/litert_compiled_model.h:2090] Failed to modify graph with delegate` — not a segfault or process crash).
-2. Setting **`GpuOptions(constant_tensor_sharing=True)`** (which `litert-lm==0.21.0` enables internally) **immediately resolves both failures** on the exact same `.tflite` files:
-   - **FP32, INT8 channelwise, INT4 channelwise, INT4 blockwise-32, and INT4 blockwise-128** all compile with `is_fully_accelerated() == True` and match the PyTorch FP32 reference. On a full 64-expert / top-6 sparse MoE decoder layer (`S=1` decode, `d=1280, h=896`), cosine similarity against the PyTorch FP32 reference is `1.000000` (FP32), `0.999929` (INT8 channelwise), and `0.996223–0.998230` across INT4 variants (`0.996223` channelwise, `0.997650` blockwise-128, `0.998230` blockwise-32).
+   - **INT8 channelwise (`int8`) `CUSTOM "moe"`** compiles without error and reports `is_fully_accelerated() == True`, but **silently returns exact all-zeros** (`0/512` nonzero elements, `max_abs(y) = 0.0`).
+   - **INT4 (`int4` channelwise, blockwise-32, and blockwise-128) `CUSTOM "moe"`** fails Metal delegate compilation with a caught C++ `NOT_FOUND` error (`BufferDescriptor Read require one argument, but 4 was passed ... descriptor=`, surfaced in Python as `RuntimeError`, not a process crash).
+2. Setting **`GpuOptions(constant_tensor_sharing=True)`** (which `LiteRT-LM` enables at [`litert_compiled_model_executor_utils.cc#L1299`](https://github.com/google-ai-edge/LiteRT-LM/blob/fc17a81321127fa4c75e377980af1991c6f475a2/runtime/executor/litert_compiled_model_executor_utils.cc#L1299)) **immediately resolves both failures** on the exact same `.tflite` files.
 
 ## Environment
 
 - **Hardware:** Apple MacBook Pro M4 Pro (20-core Metal GPU, 48 GB unified memory)
 - **OS:** macOS 27.3 (`Darwin 27.3.0 arm64`)
-- **Packages (PyPI wheels):**
-  - `ai-edge-litert==2.4.1` (`libLiteRtMetalAccelerator.dylib`)
-  - `litert-torch==0.11.1`
-  - `litert-quantizer==0.12.0`
-  - Python `3.12.16`
+- **Verified `ai-edge-litert` versions (all reproduce identically):**
+  - `ai-edge-litert==2.4.1`
+  - `ai-edge-litert==2.5.0` (latest stable)
+  - `ai-edge-litert-nightly==2.6.0.dev20261221`
+- **Export / quantization stack:** `litert-torch==0.11.1`, `litert-quantizer==0.12.0`, `torch==2.14.1`, `numpy==2.5.5`, Python `3.12.16`
 
 ## Minimal Self-Contained Reproducer
 
 ```bash
-pip install ai-edge-litert==2.4.1 litert-torch==0.11.1 litert-quantizer==0.12.0
+pip install ai-edge-litert==2.5.0 litert-torch==0.11.1 litert-quantizer==0.12.0
 ```
 
 ```python
+import sys
 import tempfile
 from pathlib import Path
 
@@ -107,9 +103,9 @@ torch.manual_seed(0)
 m = MinimalSparseMoE().eval()
 x = torch.randn(1, 4, 128)
 ref = m.reference_forward(x).numpy()
-assert np.count_nonzero(ref) == ref.size
 print(f"pytorch_ref: nonzero={np.count_nonzero(ref)}/{ref.size} max_abs={np.abs(ref).max():.6f}")
 
+failures = []
 with tempfile.TemporaryDirectory(prefix="repro_moe_cts_") as td:
     td_path = Path(td)
     p_fp32 = td_path / "moe_fp32.tflite"
@@ -161,39 +157,34 @@ with tempfile.TemporaryDirectory(prefix="repro_moe_cts_") as td:
                     cos = cosine_sim(ref, y)
                     max_err = float(np.abs(ref - y).max())
                     full_accel = c.is_fully_accelerated()
+                    ok = full_accel and nz == y.size and cos >= min_cos
+                    status = "PASS" if ok else "FAIL"
                     print(
-                        f"{tag:8s} cts={str(cts):5s} -> full_accel={full_accel} "
+                        f"{tag:8s} cts={str(cts):5s} -> [{status}] full_accel={full_accel} "
                         f"nonzero={nz}/{y.size} max_abs(y)={np.abs(y).max():.6f} "
                         f"cos={cos:.6f} max_err={max_err:.6e}"
                     )
-                    if cts or tag == "fp32":
-                        assert full_accel, f"Expected full GPU acceleration for {tag} cts={cts}"
-                        assert nz == y.size, f"Unexpected zero entries for {tag} cts={cts}"
-                        assert cos >= min_cos, f"Expected cos >= {min_cos}, got {cos:.6f}"
-                    elif tag == "int8_ch":
-                        assert full_accel, "Bug expects INT8 cts=False to report full_accel=True"
-                        assert nz == 0, f"Expected all-zero silent corruption, got {nz} nonzeros"
-                    elif tag == "int4_b32":
-                        raise AssertionError("Bug expects INT4 cts=False to fail during Metal compilation")
+                    if not ok:
+                        failures.append(f"{tag} cts={cts}: nonzero={nz}/{y.size} cos={cos:.6f}")
                 finally:
                     c.close()
             except RuntimeError as exc:
                 details = "\n".join(f"    {line}" for line in str(exc).strip().splitlines())
-                print(f"{tag:8s} cts={str(cts):5s} -> {type(exc).__name__}:\n{details}")
-                assert tag == "int4_b32" and not cts, f"Unexpected failure for {tag} cts={cts}"
-                assert any(
-                    tok in str(exc) for tok in ("DelegateKernel", "CompiledModel", "compile", "Failed")
-                ), f"Unexpected RuntimeError text for INT4 cts=False: {exc}"
+                print(f"{tag:8s} cts={str(cts):5s} -> [FAIL] {type(exc).__name__}:\n{details}")
+                failures.append(f"{tag} cts={cts}: RuntimeError")
+
+print(f"\nSummary: {len(failures)} failure(s): {failures}")
+sys.exit(1 if failures else 0)
 ```
 
-### Verified Output (Apple M4 Pro, `ai-edge-litert==2.4.1`)
+### Verified Output (Apple M4 Pro; reproduces identically on `2.4.1`, `2.5.0`, and `2.6.0.dev20261221`)
 
 ```text
 pytorch_ref: nonzero=512/512 max_abs=0.106885
-fp32     cts=False -> full_accel=True nonzero=512/512 max_abs(y)=0.106885 cos=1.000000 max_err=2.048910e-08
-fp32     cts=True  -> full_accel=True nonzero=512/512 max_abs(y)=0.106885 cos=1.000000 max_err=2.048910e-08
-int8_ch  cts=False -> full_accel=True nonzero=0/512 max_abs(y)=0.000000 cos=0.000000 max_err=1.068850e-01
-int8_ch  cts=True  -> full_accel=True nonzero=512/512 max_abs(y)=0.107250 cos=0.999954 max_err=9.543709e-04
+fp32     cts=False -> [PASS] full_accel=True nonzero=512/512 max_abs(y)=0.106885 cos=1.000000 max_err=2.048910e-08
+fp32     cts=True  -> [PASS] full_accel=True nonzero=512/512 max_abs(y)=0.106885 cos=1.000000 max_err=2.048910e-08
+int8_ch  cts=False -> [FAIL] full_accel=True nonzero=0/512 max_abs(y)=0.000000 cos=0.000000 max_err=1.068850e-01
+int8_ch  cts=True  -> [PASS] full_accel=True nonzero=512/512 max_abs(y)=0.107250 cos=0.999954 max_err=9.543709e-04
 E0000 ... delegate_metal.mm:129] Failed to create DelegateKernelLiteRtMetal: NOT_FOUND: BufferDescriptor Read require one argument, but 4 was passed; selector object=src, selector=Read, args=[W, H, i_slice, o_slice * 4 + 0], template_args=[float], descriptor=
 === Source Location Trace: ===
 third_party/ml_drift/common/task/gpu_operation.cc:960
@@ -204,21 +195,52 @@ third_party/odml/litert/ml_drift/delegate/delegate_kernel.cc:1033
 third_party/odml/litert/ml_drift/delegate/delegate_kernel.cc:1062
 third_party/odml/litert/ml_drift/delegate/delegate_kernel.cc:382
 third_party/odml/litert/ml_drift/delegate/delegate_kernel_litert.cc:145
-int4_b32 cts=False -> RuntimeError:
+int4_b32 cts=False -> [FAIL] RuntimeError:
     ERROR: [./litert/cc/litert_compiled_model.h:2090]
     └ Failed to modify graph with delegate
-int4_b32 cts=True  -> full_accel=True nonzero=512/512 max_abs(y)=0.104211 cos=0.986708 max_err=1.707372e-02
+int4_b32 cts=True  -> [PASS] full_accel=True nonzero=512/512 max_abs(y)=0.104211 cos=0.986708 max_err=1.707372e-02
+
+Summary: 2 failure(s): ['int8_ch cts=False: nonzero=0/512 cos=0.000000', 'int4_b32 cts=False: RuntimeError']
 ```
 
-## Observed Behavior vs Expected Behavior
+*(We also tested `d=256, h=256` with `int4` channelwise, blockwise-32, and blockwise-128 on both stable and nightly wheels: all three fail delegate compilation with `constant_tensor_sharing=False` and pass with `constant_tensor_sharing=True`.)*
+
+### Summary Table (Minimal Synthetic Reproducer)
 
 | MoE Quantization | `constant_tensor_sharing=False` (default) | `constant_tensor_sharing=True` |
 | :--- | :--- | :--- |
-| `fp32` (control) | **Pass** (`nonzero = 512/512`, `cos = 1.000000`) | **Pass** (`nonzero = 512/512`, `cos = 1.000000`) |
-| `int8` channelwise | **Silent corruption: outputs exact all-zeros** (`nonzero = 0/512`, `is_fully_accelerated == True`) | **Pass** (`cos = 0.999954` on synthetic repro; `cos = 0.999929` on 64-expert / top-6 `S=1` decode layer) |
-| `int4` channelwise / blockwise-32 / blockwise-128 | **Caught delegate compilation error** (`NOT_FOUND` in `merge_nodes.cc:668` -> Python `RuntimeError`) | **Pass** (`cos = 0.986708` on synthetic repro; `cos = 0.996223–0.998230` across channelwise `0.996223`, b128 `0.997650`, b32 `0.998230` on 64-expert / top-6 `S=1` decode layer) |
+| `fp32` (control) | **PASS** (`512/512` nonzero, `cos = 1.000000`) | **PASS** (`512/512` nonzero, `cos = 1.000000`) |
+| `int8` channelwise | **Silent corruption: exact all-zeros** (`0/512` nonzero, `is_fully_accelerated == True`) | **PASS** (`512/512` nonzero, `cos = 0.999954`) |
+| `int4` blockwise-32 (and `d=h=256` ch / b32 / b128) | **Delegate compilation error** (`NOT_FOUND` with empty `descriptor=`) | **PASS** (`512/512` nonzero, `cos = 0.986708` on b32) |
 
-## Impact & Suggested Fix
+*(Additional real-model observation, not covered by the minimal script above: on a separate 64-expert / top-6 sparse MoE decoder layer (`d=1280, h=896`), `constant_tensor_sharing=False` showed the same silent all-zeros for INT8 and compile error for INT4, whereas `constant_tensor_sharing=True` achieved `cos = 0.999929` for INT8 and `0.996223–0.998230` across INT4 channelwise / b128 / b32.)*
 
-- **Silent wrong output for INT8** is especially hazardous for developers evaluating or unit-testing MoE models directly through `ai_edge_litert.CompiledModel` (outside `litert-lm`), because compilation succeeds without any warning or error while returning exact zeros (`0/512` nonzeros).
-- **Suggested fix:** Either (1) ensure `MoeExpertsOperationParser` uploads/binds quantized constant buffers properly when `constant_tensor_sharing=False`, or (2) fail loudly with a clear diagnostic requiring `constant_tensor_sharing=True` (or auto-enable constant tensor sharing for graphs containing quantized `CUSTOM "moe"` ops).
+## Likely Root Cause (Source Inspection at `f9c19c65`)
+
+In [`ml_drift_delegate/delegate/composite/moe_experts_parser.cc#L543-L563`](https://github.com/google-ai-edge/LiteRT/blob/f9c19c65a397131bc688452eb20e307de9a30b4c/ml_drift_delegate/delegate/composite/moe_experts_parser.cc#L543-L563), `AddQuantizedConstInputPreserveShape` (called for all three expert weight matrices at [`#L885-L897`](https://github.com/google-ai-edge/LiteRT/blob/f9c19c65a397131bc688452eb20e307de9a30b4c/ml_drift_delegate/delegate/composite/moe_experts_parser.cc#L885-L897)) creates the graph `Value` and adds it as a node consumer, but only binds tensor data inside `if (share.IsShared())` with **no `else` branch**:
+
+```cpp
+  const ObjectReader::ConstantInputSharingInfo share =
+      reader->GetSharingInfoByNodeInputIndex(node_input_index);
+  if (share.IsShared()) {
+    reader->SetSharedTensor(input->id, share.PreferredId(),
+                            reader->GetTensorId(node_input_index),
+                            /*dequant_forced=*/false,
+                            /*layout=*/std::nullopt);
+  }
+```
+
+By contrast, the sibling helper [`AddBlockScaleConstInput` (`moe_experts_parser.cc#L580-L607`)](https://github.com/google-ai-edge/LiteRT/blob/f9c19c65a397131bc688452eb20e307de9a30b4c/ml_drift_delegate/delegate/composite/moe_experts_parser.cc#L580-L607) explicitly handles `!share.IsShared()` by reading the tensor and calling `AddConstInput(...)`.
+
+When `constant_tensor_sharing=False`, `share.IsShared()` is false, leaving the quantized expert weight inputs unbound — which plausibly explains both the silent all-zero INT8 outputs and the empty `descriptor=` failure in the wheel's runtime trace (`merge_nodes.cc:668`, internal path).
+
+*(Related PRs checked: `#12606` addresses multi-consumer shared weights and MoE block scales when sharing is active, and open PR `#10175` covers blockwise MoE on GPU; neither addresses the `constant_tensor_sharing=False` path.)*
+
+## Expected Behavior & Suggested Fix
+
+1. **Preferred:** Implement the missing non-shared constant fallback in `AddQuantizedConstInputPreserveShape` (mirroring `AddBlockScaleConstInput`) so quantized `CUSTOM "moe"` produces accurate results under the default `GpuOptions()`.
+2. **Minimum safety fix:** If non-shared quantized `CUSTOM "moe"` is intentionally unsupported, reject it explicitly in `MoeExpertsOperationParser::IsSupported` with a clear diagnostic rather than silently returning all-zero tensors for INT8.
+
+## Workaround
+
+Enable `GpuOptions(constant_tensor_sharing=True)` when compiling quantized `CUSTOM "moe"` models directly with `ai_edge_litert.CompiledModel`.
