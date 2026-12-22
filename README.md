@@ -3,7 +3,8 @@
 Standalone, direct-from-checkpoint, architecture-level **LiteRT / LiteRT-LM** conversion tooling, validated `.litertlm` model artifacts, and minimal official-SDK integration examples for **`baidu/Unlimited-SVG`** (DeepSeek-OCR VLM architecture) across **4K, 8K, 16K, and 32K** contexts.
 
 > **Core Project Direction:** We build optimized `.litertlm` artifacts and reproducible conversion tooling targeting **Google's unmodified official LiteRT-LM runtimes** (`litert-lm==0.21.0`, `litertlm-android:0.21.0`, `CLiteRTLM.xcframework v0.21.0`, `@litert-lm/core@0.22.0-nightly.20261220`) — **not** another custom inference runtime or SDK wrapper.  
-> **Prebuilt `.litertlm` Models (v0.1.0):** Download all 10 validated desktop, browser, and mobile artifacts + SHA-256 checksums on Hugging Face: **[`karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM`](https://huggingface.co/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM)**.
+> **Prebuilt `.litertlm` Models (v0.1.0):** Download all 10 validated desktop, browser, and mobile artifacts + SHA-256 checksums on Hugging Face: **[`karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM`](https://huggingface.co/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM)**.  
+> **Live In-Browser WebGPU Demo:** Try it directly in Chrome/Edge WebGPU on Hugging Face Spaces: **[`karthikeyan-ranasthala/Unlimited-SVG-LiteRT-WebGPU`](https://huggingface.co/spaces/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-WebGPU)**.
 
 ---
 
@@ -123,7 +124,7 @@ uv run python scripts/build_unlimited_svg.py \
     --out /tmp/play_icon.svg
   ```
   *(When `--max-num-tokens` and `--max-output-tokens` are omitted, `examples/generate_svg.py` auto-detects native `max_context_tokens` from `.litertlm` metadata and defaults `max_output_tokens` to `max_num_tokens - 1200`.)*
-- **Browser WebGPU Demo (`@litert-lm/core@0.22.0-nightly.20261220`):** [examples/browser/](examples/browser/) — image upload, streaming sanitized SVG preview, live metrics, SVG download.
+- **Browser WebGPU Demo (`@litert-lm/core@0.22.0-nightly.20261220`):** [examples/browser/](examples/browser/) ([live HF Static Space](https://huggingface.co/spaces/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-WebGPU)) — 7 clickable examples, drag/drop/paste upload, cached model presets with download progress, streaming sanitized SVG preview & compare slider, live metrics, copy & SVG download.
 - **iOS Physical Device App (`CLiteRTLM.xcframework v0.21.0`):** [examples/ios/](examples/ios/) — single-fixture smoke verified on physical iPhone 15 Metal GPU.
 - **Android Physical Device App (`litertlm-android:0.21.0`):** [examples/android/](examples/android/) — single-fixture smoke verified on physical iQOO Z10R & OnePlus Pad Lite (CPU + Mali OpenCL GPU).
 

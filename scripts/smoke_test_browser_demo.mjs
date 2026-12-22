@@ -139,6 +139,10 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const { port } = server.address();
 const baseUrl = `http://127.0.0.1:${port}/`;
 
+// The LiteRT WASM runtime prints its native INFO/WARNING log lines (and blank lines)
+// through console.error. Native `ERROR:` lines and all app errors still count.
+const isNativeRuntimeLog = (text) => text.trim() === '' || /^(INFO|WARNING): /.test(text);
+
 const consoleErrors = [];
 const pageErrors = [];
 const browser = await chromium.launch({
@@ -150,7 +154,7 @@ const browser = await chromium.launch({
 try {
   const page = await browser.newPage({ acceptDownloads: true });
   page.on('console', (m) => {
-    if (m.type() === 'error') consoleErrors.push(m.text());
+    if (m.type() === 'error' && !isNativeRuntimeLog(m.text())) consoleErrors.push(m.text());
   });
   page.on('pageerror', (e) => pageErrors.push(String(e)));
 

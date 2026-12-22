@@ -3,70 +3,189 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Unlimited-SVG · Official @litert-lm/core WebGPU Demo</title>
-  <style>
-    :root { font-family: system-ui, -apple-system, sans-serif; color: #111827; background: #f8fafc; }
-    body { max-width: 1120px; margin: 0 auto; padding: 24px; }
-    h1 { font-size: 1.4rem; margin: 0 0 6px; }
-    .sub { color: #475569; margin: 0 0 18px; font-size: 0.92rem; }
-    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
-    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; }
-    input[type="text"] { flex: 1; min-width: 280px; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; }
-    select, button { padding: 8px 14px; border-radius: 6px; border: 1px solid #cbd5e1; background: #fff; cursor: pointer; }
-    button.primary { background: #2563eb; color: #fff; border-color: #2563eb; }
-    button:disabled { opacity: 0.45; cursor: not-allowed; }
-    .status { font-size: 0.9rem; padding: 8px 12px; border-radius: 6px; background: #f1f5f9; margin-bottom: 8px; }
-    .status.error { background: #fef2f2; color: #b91c1c; }
-    .metrics { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.85rem; color: #334155; }
-    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-    .preview-box { border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; min-height: 360px; display: flex; align-items: center; justify-content: center; background: #fff; }
-    .preview-box img { max-width: 100%; max-height: 440px; object-fit: contain; }
-    pre { max-height: 260px; overflow: auto; background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 8px; font-size: 0.8rem; }
-  </style>
+  <meta name="color-scheme" content="light dark" />
+  <meta name="description" content="Convert images to editable SVG entirely in your browser with Unlimited-SVG on LiteRT-LM and WebGPU." />
+  <title>Unlimited-SVG · LiteRT-LM WebGPU</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231d4ed8'/%3E%3Cpath d='M7 23C7 11 25 21 25 9' fill='none' stroke='%23fff' stroke-width='2.5' stroke-linecap='round'/%3E%3Ccircle cx='7' cy='23' r='3' fill='%23fff'/%3E%3Ccircle cx='25' cy='9' r='3' fill='%23fff'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/src/styles.css" />
 </head>
 <body>
-  <h1>Unlimited-SVG on Browser WebGPU (<code>@litert-lm/core</code>)</h1>
-  <p class="sub">
-    Direct official <code>@litert-lm/core</code> WebGPU integration using all-inline <code>--preset browser</code> artifacts.
-    Generated SVG is sanitized and rendered inside an isolated <code>&lt;img src="blob:image/svg+xml"&gt;</code>.
-  </p>
-
-  <div class="card">
-    <div class="row">
-      <input id="modelUrl" type="text" placeholder="URL to browser-preset .litertlm (or choose local file)" value="/unlimited-svg-m7-browser-8k-int4_b32.litertlm" />
-      <input id="modelFile" type="file" accept=".litertlm" />
-      <select id="maxTokens" aria-label="Context length">
-        <option value="8192" selected>8K context</option>
-        <option value="4096">4K context</option>
-      </select>
-      <button id="loadBtn" class="primary">Load Model (WebGPU)</button>
+  <header class="site-header">
+    <div class="title-row">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="7" fill="#1d4ed8" />
+        <path d="M7 23C7 11 25 21 25 9" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" />
+        <circle cx="7" cy="23" r="3" fill="#fff" />
+        <circle cx="25" cy="9" r="3" fill="#fff" />
+      </svg>
+      <h1>Unlimited-SVG · LiteRT-LM WebGPU</h1>
+      <span id="gpuBadge" class="gpu-badge" data-state="checking" role="status">Checking WebGPU…</span>
     </div>
-    <div class="row">
-      <input id="imageFile" type="file" accept="image/png,image/jpeg,image/webp" />
-      <button id="runBtn" class="primary" disabled>Generate SVG</button>
-      <button id="cancelBtn" disabled>Cancel</button>
-      <button id="downloadBtn" disabled>Download SVG</button>
-    </div>
-    <div id="status" class="status">Select or specify a browser-preset <code>.litertlm</code> model and click Load Model.</div>
-    <div id="metrics" class="metrics">Metrics will appear here.</div>
-  </div>
+    <p class="subtitle">Turn an image into editable SVG on your own GPU. Images never leave this browser.</p>
+    <nav class="links" aria-label="Project links">
+      <a href="https://huggingface.co/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM" target="_blank" rel="noopener">Model files</a>
+      <a href="https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://huggingface.co/baidu/Unlimited-SVG" target="_blank" rel="noopener">Baidu base model</a>
+    </nav>
+  </header>
 
-  <div class="grid">
-    <div class="card">
-      <strong>Input Image</strong>
-      <div class="preview-box"><img id="inputPreview" alt="Uploaded input preview" /></div>
+  <aside id="deviceBanner" class="device-banner" aria-label="Hardware requirements" hidden>
+    <div>
+      <strong>This demo is built for desktop.</strong>
+      <span id="deviceBannerReason"></span>
+      It needs Chrome or Edge with WebGPU and 16+ GB of RAM, because the browser uses about 9–11 GiB while the model is loaded.
+      Mobile Chrome is untested and may run out of memory. You can still try it here, or build the
+      <a href="https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert/tree/main/examples" target="_blank" rel="noopener">native iOS and Android apps</a>.
     </div>
-    <div class="card">
-      <strong>Safe Streaming SVG Preview</strong>
-      <div class="preview-box"><img id="svgPreview" alt="Sanitized generated SVG preview" /></div>
+    <button id="dismissBanner" type="button" class="btn">Dismiss</button>
+  </aside>
+
+  <main>
+    <section class="card" aria-labelledby="modelHeading">
+      <div class="card-head">
+        <h2 id="modelHeading">Model</h2>
+        <button id="clearCacheBtn" type="button" class="btn btn-quiet" disabled>Clear cache</button>
+      </div>
+
+      <div id="presets" class="presets" role="radiogroup" aria-labelledby="modelHeading"></div>
+
+      <details id="customDrawer" class="drawer">
+        <summary>Custom URL / local <code>.litertlm</code></summary>
+        <div class="drawer-body">
+          <label class="field field-wide">
+            <span>Model URL</span>
+            <input id="modelUrl" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://…/model.litertlm" />
+          </label>
+          <label class="field">
+            <span>Or a local file (used instead of the URL)</span>
+            <input id="modelFile" type="file" accept=".litertlm" />
+          </label>
+          <label class="field">
+            <span>Context length</span>
+            <select id="maxTokens">
+              <option value="8192" selected>8K context</option>
+              <option value="4096">4K context</option>
+            </select>
+          </label>
+          <p class="note">Only all-inline <code>--preset browser</code> builds load on WebGPU. The context length must match the build.</p>
+        </div>
+      </details>
+
+      <div class="actions">
+        <button id="loadBtn" type="button" class="btn btn-primary">Load Model</button>
+        <button id="cancelLoadBtn" type="button" class="btn" hidden>Cancel Download</button>
+        <p id="loadNote" class="note"></p>
+      </div>
+
+      <div id="loadProgress" class="progress" hidden>
+        <div class="progress-text">
+          <span id="progressStage"></span>
+          <span id="progressNumbers" class="num"></span>
+        </div>
+        <div id="progressTrack" class="progress-track" role="progressbar" aria-label="Model loading progress" aria-valuemin="0" aria-valuemax="100">
+          <div id="progressBar" class="progress-bar"></div>
+        </div>
+      </div>
+    </section>
+
+    <div class="columns">
+      <section class="card" aria-labelledby="inputHeading">
+        <div class="card-head">
+          <h2 id="inputHeading">Input</h2>
+          <span id="inputInfo" class="note num"></span>
+        </div>
+
+        <div id="dropzone" class="dropzone">
+          <input id="imageFile" type="file" accept="image/png,image/jpeg,image/webp" aria-describedby="dropHint" aria-label="Choose an image" />
+          <img id="inputPreview" alt="Selected input image" />
+          <p id="dropHint" class="drop-hint">Drop, paste, or click to choose a PNG, JPEG, or WebP</p>
+        </div>
+
+        <h3 id="examplesHeading">Examples</h3>
+        <div id="examples" class="examples" role="group" aria-labelledby="examplesHeading"></div>
+
+        <div class="controls">
+          <div class="slider">
+            <label for="temperature">Temperature</label>
+            <output id="temperatureValue" for="temperature" class="num"></output>
+            <input id="temperature" type="range" min="0" max="0.8" step="0.1" value="0" aria-describedby="temperatureTip" />
+            <p id="temperatureTip" class="note">0.0 for icons, charts, and diagrams. 0.3–0.6 for dense scenes.</p>
+          </div>
+          <div class="slider">
+            <label for="maxOutput">Max output tokens</label>
+            <output id="maxOutputValue" for="maxOutput" class="num"></output>
+            <input id="maxOutput" type="range" min="512" max="6992" step="16" value="6992" />
+          </div>
+        </div>
+
+        <div class="actions">
+          <button id="runBtn" type="button" class="btn btn-primary" disabled>Generate SVG</button>
+          <button id="cancelBtn" type="button" class="btn" disabled>Cancel</button>
+          <p id="runNote" class="note"></p>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="outputHeading">
+        <div class="card-head">
+          <h2 id="outputHeading">Output</h2>
+          <div class="head-actions">
+            <button id="copyBtn" type="button" class="btn" disabled>Copy SVG</button>
+            <button id="downloadBtn" type="button" class="btn" disabled>Download .svg</button>
+          </div>
+        </div>
+
+        <div id="status" class="status" role="status">Load a model to get started. An example image is already selected.</div>
+
+        <div class="view-bar">
+          <div class="tabs" role="tablist" aria-label="Output view">
+            <button id="tab-preview" type="button" role="tab" aria-controls="panel-preview" aria-selected="true">Preview</button>
+            <button id="tab-compare" type="button" role="tab" aria-controls="panel-compare" aria-selected="false" tabindex="-1">Compare</button>
+            <button id="tab-code" type="button" role="tab" aria-controls="panel-code" aria-selected="false" tabindex="-1">SVG Code</button>
+          </div>
+          <div id="swatches" class="swatches" role="group" aria-label="Preview background">
+            <button type="button" data-bg="checker" aria-pressed="true" aria-label="Checkerboard background" title="Checkerboard"></button>
+            <button type="button" data-bg="white" aria-pressed="false" aria-label="White background" title="White"></button>
+            <button type="button" data-bg="dark" aria-pressed="false" aria-label="Dark background" title="Dark"></button>
+          </div>
+        </div>
+
+        <div id="views" data-bg="checker">
+          <div id="panel-preview" role="tabpanel" aria-labelledby="tab-preview">
+            <div class="stage">
+              <img id="svgPreview" alt="Generated SVG preview" />
+              <p class="empty">The SVG draws here as it is generated.</p>
+            </div>
+          </div>
+
+          <div id="panel-compare" role="tabpanel" aria-labelledby="tab-compare" hidden>
+            <div id="compareStage" class="stage compare">
+              <img id="compareInput" alt="Input image" draggable="false" />
+              <div class="compare-top"><img id="compareSvg" alt="Generated SVG" draggable="false" /></div>
+              <span class="compare-label compare-label-left" aria-hidden="true">Input</span>
+              <span class="compare-label compare-label-right" aria-hidden="true">SVG</span>
+              <div id="compareHandle" class="compare-handle" role="slider" tabindex="0" aria-label="Comparison split" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"></div>
+              <p class="empty">Generate an SVG to compare it with the input.</p>
+            </div>
+          </div>
+
+          <div id="panel-code" role="tabpanel" aria-labelledby="tab-code" hidden>
+            <p id="codeInfo" class="note num">No output yet.</p>
+            <pre id="rawSvg" tabindex="0" aria-label="Raw model output"></pre>
+            <p class="note">This is the raw model output. Copy and Download use the sanitized SVG.</p>
+          </div>
+        </div>
+
+        <div id="metrics" class="metrics" aria-label="Run metrics"></div>
+      </section>
     </div>
-  </div>
+  </main>
 
-  <div class="card">
-    <strong>Raw Model Output</strong>
-    <pre id="rawSvg"></pre>
-  </div>
+  <footer>
+    Runs Google's <a href="https://github.com/google-ai-edge/LiteRT-LM" target="_blank" rel="noopener"><code>@litert-lm/core</code></a> directly.
+    Generated SVG is sanitized and shown in an isolated image. Treat downloaded files as untrusted before embedding them inline in a page.
+  </footer>
 
+  <noscript><p class="status error">This demo needs JavaScript and WebGPU.</p></noscript>
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

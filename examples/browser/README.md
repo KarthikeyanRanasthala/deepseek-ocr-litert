@@ -1,11 +1,11 @@
-# Minimal Browser WebGPU Demo (`@litert-lm/core`)
+# Browser WebGPU App (`@litert-lm/core`)
 
-Minimal TypeScript browser demo running **`baidu/Unlimited-SVG`** directly on Google's official **`@litert-lm/core`** WebGPU package — with zero custom inference SDK or wrapper.
+TypeScript web app that runs **`baidu/Unlimited-SVG`** directly on Google's official **`@litert-lm/core`** WebGPU package, with zero custom inference SDK or wrapper. The same build runs locally and as the Hugging Face Static Space [`karthikeyan-ranasthala/Unlimited-SVG-LiteRT-WebGPU`](https://huggingface.co/spaces/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-WebGPU).
 
 ## Requirements
 
-- Chromium / Google Chrome with WebGPU enabled (`shader-f16` supported; verified on physical Apple MacBook Pro M4 Pro, macOS 27.3, pinned `@litert-lm/core@0.22.0-nightly.20261220`).
-- A browser-preset all-inline `.litertlm` artifact (`max_active_buffer <= 96 MiB`) built directly from `baidu/Unlimited-SVG`:
+- Desktop Chrome or Edge with WebGPU (`shader-f16` recommended) and 16+ GB of RAM. Verified on a physical Apple MacBook Pro M4 Pro, macOS 27.3, with pinned `@litert-lm/core@0.22.0-nightly.20261220`. Mobile browsers are untested.
+- A browser-preset, all-inline `.litertlm` model (`max_active_buffer <= 96 MiB`). The app downloads the published ones from [`karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM`](https://huggingface.co/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM) and caches them in the browser, or you can build one from `baidu/Unlimited-SVG`:
   ```sh
   # Recommended 8K browser artifact (2.736 GB, 179.9 tok/s, 10.67 GB 7-proc Chrome peak, SSIM 0.9919)
   uv run python scripts/build_unlimited_svg.py \
@@ -27,13 +27,27 @@ Minimal TypeScript browser demo running **`baidu/Unlimited-SVG`** directly on Go
 ```sh
 cd examples/browser
 npm install
-# Optionally symlink your browser-preset artifact into public/ so the default URL works:
-mkdir -p public
-ln -sf ../../../artifacts/unlimited-svg-m7-browser-8k-int4_b32.litertlm public/
 npm run dev
 ```
 
-Open the printed `http://localhost:5173` URL in Chrome, click **Load Model (WebGPU)** (or pick the local `.litertlm` file directly), upload an image, and click **Generate SVG**.
+Open the printed `http://localhost:5173` URL in Chrome, click **Load Model**, then click **Generate SVG**. An example image is already selected.
+
+On localhost, the app uses `artifacts/unlimited-svg-m7-browser-8k-int4_b32.litertlm` from this repository if you have built it. Otherwise it selects the published 8K model. Don't put model files in `public/`: Vite copies that folder into `dist/`, so `npm run build` stops if it finds one there.
+
+## Deploy the Static Space
+
+```sh
+npm run build   # writes dist/ with relative URLs, the WASM runtime, and the example images
+```
+
+The Space contains the contents of `dist/`, plus [HF_SPACE_README.md](HF_SPACE_README.md) uploaded as `README.md`. No COOP/COEP headers are needed, because this `@litert-lm/core` build doesn't use `SharedArrayBuffer`.
+
+## Implementation Notes
+
+- **Precision:** the app never passes `activationDataType`. The model metadata keeps the decoder in FP32, which it needs to avoid repetition loops.
+- **Temperature:** the model metadata sets a `GREEDY` sampler, and sampler fields left unset inherit from it. Setting only `temperature` therefore has no effect. For values above 0, the app also sets `type: TOP_P`, `k: 64`, `p: 0.95`, and a random seed.
+- **Compare view:** the model always writes a square canvas with the input letterboxed inside it, so the SVG of a non-square image has empty bands on two sides.
+- **Examples:** `public/examples/` holds seven Apache-2.0 images copied from [`tests/fixtures/`](../../tests/fixtures/README.md).
 
 ## Security Note on Untrusted Model Output
 
