@@ -5,14 +5,18 @@ pipeline_tag: image-text-to-text
 tags:
   - litert
   - litert-lm
+  - litertlm
   - tflite
   - deepseek-ocr
   - unlimited-svg
   - svg
+  - vectorization
+  - vision-language
   - multimodal
   - moe
   - sparse-moe
   - on-device
+  - edge
 base_model: baidu/Unlimited-SVG
 base_model_relation: quantized
 datasets:
@@ -21,7 +25,7 @@ datasets:
 
 # Unlimited-SVG for LiteRT-LM (Sparse Top-6 MoE + FP16 2048×2048 DeepEncoder, 4K / 8K / 16K / 32K)
 
-> **Draft Status:** Final local `v0.1.0` model card — **NOT published or uploaded** (awaiting explicit user approval; insert public source repository URL here upon publication).  
+> **Release:** `v0.1.0` · **Conversion & Verification Source Repository:** [`KarthikeyanRanasthala/deepseek-ocr-litert`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert)  
 > **Base Model:** [`baidu/Unlimited-SVG`](https://huggingface.co/baidu/Unlimited-SVG) (`rev 63a509cb`, MIT License, Copyright (c) 2026 Baidu)  
 > **Verified Official Runtimes (Physical Hardware Only):** Unmodified `litert-lm==0.21.0` (MacBook Pro M4 Pro Dawn WebGPU-over-Metal GPU & CPU), `CLiteRTLM.xcframework v0.21.0` (physical iPhone 15 native Metal GPU, single-fixture smoke), `litertlm-android:0.21.0` (physical iQOO Z10R CPU & Mali-G615 OpenCL GPU; physical OnePlus Pad Lite CPU & Mali-G57 OpenCL GPU — single-fixture smoke), and `@litert-lm/core@0.22.0-nightly.20261220` (Chrome WebGPU on M4 Pro). Primary compute graphs are **100% GPU-delegated** (`prefill_1060` 711/711, `decode` 684/684, `vision_encoder` 6,555/6,555 → `LITERT_CL` on Android Mali; 0 runtime CPU-fallback warnings on macOS/WebGPU; iPhone 15 verified via backend selection & cache serialization); the lightweight 4-node `vision_adapter` and `embedder` run on CPU XNNPACK inside `litert-lm` by design.
 
@@ -101,15 +105,26 @@ print(svg)
 > **CRITICAL — Do NOT override `activation_data_type` to `FLOAT16` on the decoder!**  
 > Globally overriding decoder activations to FP16 causes catastrophic repetition loops (`"1 1 1..."`, 0% valid SVGs). Each `.litertlm` already encodes safe per-section defaults (`prefer_activation_type: fp16` on `tf_lite_vision_encoder`, `prefer_activation_type: fp32` on `tf_lite_prefill_decode`).
 
-### Standalone CLI Example (Included in Conversion Repository)
+### Download a Profile
 ```sh
-uv run python examples/generate_svg.py \
-  --model artifacts/unlimited-svg-m5-16k-int4_b32.litertlm \
-  --image tests/fixtures/play_icon.png \
-  --max-num-tokens 16384 --max-output-tokens 15000 \
+# Desktop default (16K, INT4-b32, 2.888 GB)
+hf download karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM \
+  unlimited-svg-m5-16k-int4_b32.litertlm SHA256SUMS.release.txt \
+  --local-dir .
+
+# Verify integrity
+shasum -a 256 -c --ignore-missing SHA256SUMS.release.txt
+```
+
+### Standalone CLI Example (Included in This Repo as `generate_svg.py`)
+```sh
+uv run --no-project --python 3.12 --with litert-lm==0.21.0 --with pillow \
+  python generate_svg.py \
+  --model unlimited-svg-m5-16k-int4_b32.litertlm \
+  --image samples/play_icon.png \
   --out output.svg
 ```
-*(When omitted, `--max-num-tokens` is auto-detected from `.litertlm` metadata and `--max-output-tokens` defaults to `max_num_tokens - 1200`.)*
+*(When omitted, `--max-num-tokens` is auto-detected from `.litertlm` metadata and `--max-output-tokens` defaults to `max_num_tokens - 1200`. Full source, browser WebGPU demo, iOS Swift app, and Android Kotlin app live in [`KarthikeyanRanasthala/deepseek-ocr-litert`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert).)*
 
 ---
 
@@ -191,7 +206,7 @@ uv run python scripts/build_unlimited_svg.py --preset mobile  --out artifacts/un
 
 - **Model Weights & Upstream Architecture:** MIT License — [`baidu/Unlimited-SVG`](https://huggingface.co/baidu/Unlimited-SVG) (`Copyright (c) 2026 Baidu`) and [`deepseek-ai/DeepSeek-OCR`](https://huggingface.co/deepseek-ai/DeepSeek-OCR) (`Copyright (c) DeepSeek`).
 - **Benchmark Dataset:** MIT License — [`ernie-research/Unlimited-SVG-Bench`](https://huggingface.co/datasets/ernie-research/Unlimited-SVG-Bench) (`Copyright (c) 2026 Baidu`, arXiv:2612.24780).
-- **Conversion & Verification Toolchain:** Apache License 2.0 (see conversion repository `LICENSE` and `THIRD_PARTY_NOTICES.md`; repository URL will be linked here upon external publication).
+- **Conversion & Verification Toolchain:** Apache License 2.0 — [`KarthikeyanRanasthala/deepseek-ocr-litert`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert) (see `LICENSE` and `THIRD_PARTY_NOTICES.md`).
 
 ### MIT License Notice (Required for Derived Model Weights)
 

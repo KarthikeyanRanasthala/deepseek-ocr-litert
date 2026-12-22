@@ -3,7 +3,7 @@
 Standalone, direct-from-checkpoint, architecture-level **LiteRT / LiteRT-LM** conversion tooling, validated `.litertlm` model artifacts, and minimal official-SDK integration examples for **`baidu/Unlimited-SVG`** (DeepSeek-OCR VLM architecture) across **4K, 8K, 16K, and 32K** contexts.
 
 > **Core Project Direction:** We build optimized `.litertlm` artifacts and reproducible conversion tooling targeting **Google's unmodified official LiteRT-LM runtimes** (`litert-lm==0.21.0`, `litertlm-android:0.21.0`, `CLiteRTLM.xcframework v0.21.0`, `@litert-lm/core@0.22.0-nightly.20261220`) — **not** another custom inference runtime or SDK wrapper.  
-> **Release Status:** `v0.1.0` release package verified locally across **all four physically tested devices** (MacBook Pro M4 Pro native & Chrome WebGPU, physical iPhone 15, physical iQOO Z10R, and physical OnePlus Pad Lite). **Not published externally yet.**
+> **Prebuilt `.litertlm` Models (v0.1.0):** Download all 10 validated desktop, browser, and mobile artifacts + SHA-256 checksums on Hugging Face: **[`karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM`](https://huggingface.co/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM)**.
 
 ---
 
@@ -65,8 +65,16 @@ mise install
 uv sync --locked
 ```
 
-### 2. Download `baidu/Unlimited-SVG` Checkpoint & Export Reproducible `.litertlm` Artifacts
-Download [`baidu/Unlimited-SVG`](https://huggingface.co/baidu/Unlimited-SVG) (`model-00001-of-000001.safetensors` + `tokenizer.json` + `config.json`) into `artifacts/baidu-unlimited-svg/`:
+### 2. Download Prebuilt `.litertlm` Artifacts (or Export Directly from `baidu/Unlimited-SVG`)
+
+**Option A — Download prebuilt validated `.litertlm` files from Hugging Face:**
+```sh
+hf download karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM \
+  unlimited-svg-m5-16k-int4_b32.litertlm \
+  --local-dir artifacts/
+```
+
+**Option B — Export directly from [`baidu/Unlimited-SVG`](https://huggingface.co/baidu/Unlimited-SVG)** (`model-00001-of-000001.safetensors` + `tokenizer.json` + `config.json`) into `artifacts/baidu-unlimited-svg/`:
 
 ```sh
 uv run python -c "

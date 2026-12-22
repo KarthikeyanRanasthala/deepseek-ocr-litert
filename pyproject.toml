@@ -24,9 +24,9 @@ dependencies = [
 
 [project.urls]
 # Replace placeholder organization/repository URLs before public release.
-Homepage = "https://github.com/OWNER/deepseek-ocr-litert"
-Repository = "https://github.com/OWNER/deepseek-ocr-litert"
-Issues = "https://github.com/OWNER/deepseek-ocr-litert/issues"
+Homepage = "https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert"
+Repository = "https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert"
+Issues = "https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert/issues"
 
 [dependency-groups]
 dev = [
