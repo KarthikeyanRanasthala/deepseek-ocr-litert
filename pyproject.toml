@@ -1,7 +1,7 @@
 [project]
 name = "deepseek-ocr-litert"
-version = "0.1.0"
-description = "Reusable LiteRT / LiteRT-LM architecture implementation for DeepSeek-OCR, Unlimited-SVG, and Unlimited-OCR"
+version = "0.2.0"
+description = "Reusable LiteRT / LiteRT-LM architecture implementation for DeepSeek-OCR, DeepSeek-OCR-2, Unlimited-SVG, and Unlimited-OCR"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 license = { text = "Apache-2.0" }
@@ -23,7 +23,6 @@ dependencies = [
 ]
 
 [project.urls]
-# Replace placeholder organization/repository URLs before public release.
 Homepage = "https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert"
 Repository = "https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert"
 Issues = "https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert/issues"

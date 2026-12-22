@@ -453,12 +453,14 @@ def test_standalone_litertlm_section_precision_and_context_invariants(path_str: 
     assert "tf_lite_embedder" in sections
 
 
-def test_fp16_dequant_consumer_allowlists_preserve_v1_and_v2_sizes() -> None:
-    """DeepEncoder v1 must allow BATCH_MATMUL (8x SAM rel-pos tables, -16.78 MB) while v2 keeps elementwise-only."""
+def test_fp16_dequant_consumer_allowlists_preserve_v1_and_v2_sizes(tmp_path: Path) -> None:
+    """Behavioral test: v1 compresses ADD + BATCH_MATMUL constants while v2 keeps elementwise-only, and both skip forbidden/mixed consumers."""
     from litert_lm_builder import tflite_schema_py_generated as tfl_s
+    from litert_quantizer.utils import tfl_flatbuffer_utils as tfu
     from deepseek_ocr_litert.vision_export import (
         _FP16_DEQUANT_ALLOWED_CONSUMERS,
         _FP16_DEQUANT_ALLOWED_CONSUMERS_V1,
+        compress_large_fp32_constants_to_fp16_dequant,
     )
 
     forbidden = {
@@ -471,3 +473,90 @@ def test_fp16_dequant_consumer_allowlists_preserve_v1_and_v2_sizes() -> None:
     assert tfl_s.BuiltinOperator.BATCH_MATMUL not in _FP16_DEQUANT_ALLOWED_CONSUMERS
     assert forbidden.isdisjoint(_FP16_DEQUANT_ALLOWED_CONSUMERS_V1)
     assert forbidden.isdisjoint(_FP16_DEQUANT_ALLOWED_CONSUMERS)
+
+    # Build a tiny real TFLite FlatBuffer with three >= 64 KB FP32 constants:
+    #   c_add   -> ADD only (allowed in v1 & v2)
+    #   c_bmm   -> BATCH_MATMUL only (allowed in v1 only)
+    #   c_mixed -> ADD + EMBEDDING_LOOKUP (forbidden in both v1 & v2)
+    m = tfl_s.ModelT()
+    m.version = 3
+    m.description = b"fp16_dequant_allowlist_test"
+    m.buffers = [tfl_s.BufferT()]  # index 0 empty sentinel
+
+    def add_buf(arr: np.ndarray | None) -> int:
+        b = tfl_s.BufferT()
+        if arr is not None:
+            b.data = np.frombuffer(arr.astype(np.float32).tobytes(), dtype=np.uint8).copy()
+        m.buffers.append(b)
+        return len(m.buffers) - 1
+
+    def make_oc(bc: int) -> tfl_s.OperatorCodeT:
+        oc = tfl_s.OperatorCodeT()
+        oc.builtinCode = bc
+        oc.deprecatedBuiltinCode = bc if bc < 127 else 127
+        oc.version = 1
+        return oc
+
+    m.operatorCodes = [
+        make_oc(tfl_s.BuiltinOperator.ADD),
+        make_oc(tfl_s.BuiltinOperator.BATCH_MATMUL),
+        make_oc(tfl_s.BuiltinOperator.EMBEDDING_LOOKUP),
+    ]
+
+    sg = tfl_s.SubGraphT()
+    sg.name = b"main"
+    sg.tensors = []
+
+    def add_tensor(name: str, shape: list[int], dtype: int, buf_idx: int) -> int:
+        t = tfl_s.TensorT()
+        t.name = name.encode("utf-8")
+        t.shape = shape
+        t.type = dtype
+        t.buffer = buf_idx
+        sg.tensors.append(t)
+        return len(sg.tensors) - 1
+
+    rng = np.random.default_rng(7)
+    vals = rng.uniform(-0.3, 0.3, size=(128, 128)).astype(np.float32)  # 65,536 B
+    x_in = add_tensor("x_in", [128, 128], tfl_s.TensorType.FLOAT32, 0)
+    idx_in = add_tensor("idx_in", [1], tfl_s.TensorType.INT32, 0)
+    c_add = add_tensor("c_add", [128, 128], tfl_s.TensorType.FLOAT32, add_buf(vals))
+    c_bmm = add_tensor("c_bmm", [128, 128], tfl_s.TensorType.FLOAT32, add_buf(vals))
+    c_mixed = add_tensor("c_mixed", [128, 128], tfl_s.TensorType.FLOAT32, add_buf(vals))
+    y1 = add_tensor("y1", [128, 128], tfl_s.TensorType.FLOAT32, 0)
+    y2 = add_tensor("y2", [128, 128], tfl_s.TensorType.FLOAT32, 0)
+    y3 = add_tensor("y3", [128, 128], tfl_s.TensorType.FLOAT32, 0)
+    y4 = add_tensor("y4", [1, 128], tfl_s.TensorType.FLOAT32, 0)
+
+    def make_op(oc_idx: int, inputs: list[int], outputs: list[int]) -> tfl_s.OperatorT:
+        op = tfl_s.OperatorT()
+        op.opcodeIndex = oc_idx
+        op.inputs = np.array(inputs, dtype=np.int32)
+        op.outputs = np.array(outputs, dtype=np.int32)
+        return op
+
+    sg.inputs = np.array([x_in, idx_in], dtype=np.int32)
+    sg.outputs = np.array([y2, y3, y4], dtype=np.int32)
+    sg.operators = [
+        make_op(0, [x_in, c_add], [y1]),
+        make_op(1, [y1, c_bmm], [y2]),
+        make_op(0, [y2, c_mixed], [y3]),
+        make_op(2, [idx_in, c_mixed], [y4]),
+    ]
+    m.subgraphs = [sg]
+
+    src = tmp_path / "synthetic_bmm.tflite"
+    tfu.write_model(m, str(src))
+
+    out_v2 = tmp_path / "out_v2.tflite"
+    info_v2 = compress_large_fp32_constants_to_fp16_dequant(src, out_v2, min_bytes=32_768)
+    assert [c["name"] for c in info_v2["converted"]] == ["c_add"]
+
+    out_v1 = tmp_path / "out_v1.tflite"
+    info_v1 = compress_large_fp32_constants_to_fp16_dequant(
+        src,
+        out_v1,
+        min_bytes=32_768,
+        allowed_consumers=_FP16_DEQUANT_ALLOWED_CONSUMERS_V1,
+    )
+    assert [c["name"] for c in info_v1["converted"]] == ["c_add", "c_bmm"]

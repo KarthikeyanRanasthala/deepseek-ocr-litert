@@ -358,6 +358,11 @@ def export_vision_encoder_standalone(
                 min_bytes=1_000_000,
                 allowed_consumers=_FP16_DEQUANT_ALLOWED_CONSUMERS_V1,
             )
+            if image_size == 2048 and c_info["converted_count"] != 10:
+                raise RuntimeError(
+                    f"Expected 10 compressed FP32 constants in 2048px DeepEncoder v1 "
+                    f"(2 pos_embed ADD + 8 SAM global rel-pos BATCH_MATMUL), got {c_info['converted_count']}."
+                )
             info["pos_embed_compression"] = c_info
             cur_p = c_p
     elif weight_precision != "fp32":

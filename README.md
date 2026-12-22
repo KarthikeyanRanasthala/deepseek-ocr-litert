@@ -115,7 +115,7 @@ uv run python scripts/build_unlimited_svg.py \
   --out artifacts/unlimited-svg-m7-mobile-4k-int4_b32.litertlm
 ```
 
-*(Pass `--no-vision-cache` for a full cold rebuild of the `841.25 MB` DeepEncoder; clean-venv rebuild verification on `m4-8k-int4_b32` matched all 8 payload sections SHA-256 byte-for-byte in `106.1 s`. For whole-file byte-for-byte determinism across runs, also pass `--source-date-epoch <unix_ts>` or set `SOURCE_DATE_EPOCH`.)*
+*(Pass `--no-vision-cache` for a full cold rebuild of the `841.25 / 841.73 MB` DeepEncoder. At `2c59879`, clean-venv rebuild verification on `m4-8k-int4_b32` matched all 8/8 payload sections byte-for-byte in `106.1 s`; at `v0.2.0` after `f9d5b5a`'s `RMSNorm` rewrite, 7/8 payload sections remain byte-for-byte identical and `tf_lite_prefill_decode` has identical ops and constant buffers differing only in 276 internal debug tensor names with byte-identical GPU SVG output. Cold `DeepSeek-OCR-2` rebuilds with `--source-date-epoch 1797897600` match the published artifacts whole-file SHA-256 byte-for-byte across all 8/8 sections.)*
 
 ### 3. Minimal Official-Runtime Examples (Zero Custom SDK Wrappers)
 - **macOS Python (`litert-lm==0.21.0`):** [examples/generate_svg.py](examples/generate_svg.py)
@@ -168,7 +168,7 @@ Verified directly against Baidu's PyTorch reference (`modeling_unlimitedsvg.py`,
   - [docs/feasibility.md](docs/feasibility.md) — Phase 0 architecture & toolchain feasibility research
   - [docs/decisions.md](docs/decisions.md) — Architecture Decision Records (`ADR-001` – `ADR-013`)
   - [docs/blockers.md](docs/blockers.md) — Tracked upstream LiteRT / LiteRT-LM blockers & mitigations
-  - [docs/releases/v0.1.0.md](docs/releases/v0.1.0.md) — Final `v0.1.0` release notes
+  - [docs/releases/v0.1.0.md](docs/releases/v0.1.0.md) & [docs/releases/v0.2.0.md](docs/releases/v0.2.0.md) — Release notes (`v0.1.0` `Unlimited-SVG`, `v0.2.0` `DeepSeek-OCR-2`)
   - [docs/upstream/](docs/upstream/) — Publication-ready HF model cards (`Unlimited-SVG` & `DeepSeek-OCR-2`), immutable SHA-256 checksums (`checksums.txt`, `SHA256SUMS.release.txt`, `SHA256SUMS.deepseek-ocr-2.txt`), and 3 filed `google-ai-edge/LiteRT` bug reports ([`#13457`](https://github.com/google-ai-edge/LiteRT/issues/13457), [`#13458`](https://github.com/google-ai-edge/LiteRT/issues/13458), [`#13459`](https://github.com/google-ai-edge/LiteRT/issues/13459))
   - [examples/run_ocr2.py](examples/run_ocr2.py), [examples/browser-ocr2/](examples/browser-ocr2/), & [scripts/build_deepseek_ocr2.py](scripts/build_deepseek_ocr2.py) — Standalone `DeepSeek-OCR-2` converter, official-SDK streaming OCR CLI, and Chrome WebGPU Static Space (`0.55 s` warm TTFT, `219.0–246.5 tok/s` native GPU on M4 Pro [`99.02%` 5-doc char sim on `8k-int4_b32`]; `208.9 chunks/s` in Chrome WebGPU; verified on physical iPhone 15 Metal GPU & OnePlus Pad Lite CPU/Mali-G57 OpenCL)
 
