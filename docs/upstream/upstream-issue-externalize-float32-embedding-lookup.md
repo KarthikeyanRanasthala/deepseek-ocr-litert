@@ -140,6 +140,7 @@ Until Part 1 ships across all GPU delegates (including legacy `GraphFloat32` bui
   1. It is **not** tied to any `FULLY_CONNECTED` weight (neither by `(subgraph_idx, tensor_idx)` nor by shared positive `buffer` index across subgraphs), **and**
   2. Its byte size is `<= max_inline_float_embedding_bytes` (`64 MiB` — easily covering `8–32 MiB` FP32 RoPE tables while leaving large `> 64 MiB` CPU float embedders externalized).
 - Quantized (`INT2`, `INT4`, `INT8`) `EMBEDDING_LOOKUP` tables, `FLOAT16` tables, FC-tied tables, `> 64 MiB` float embedders, and callers opting into `--externalize_float_embedding_lookup` continue to externalize and work with `redirect_external_weights()`.
+- *(Scope note: the automatic tied-weight check inspects shared tensors/buffers within a single FlatBuffer; small `<= 64 MiB` `FLOAT32` embeddings tied across separate `embedder` and `decoder` FlatBuffers remain governed by the explicit `--externalize_float_embedding_lookup` opt-in for cross-file deduplication.)*
 - *(Maintainer policy note: `externalize_float_embedding_lookup=False` with the `64 MiB` + non-FC-tied guard mirrors the existing `externalize_moe_weights=False` default in the same file; alternatively, maintainers can default `externalize_float_embedding_lookup=True` in `externalize()` and opt out only for GPU-targeted decoder graphs in `litert_lm_builder`.)*
 
 ### Verification Plan for Upstream PR

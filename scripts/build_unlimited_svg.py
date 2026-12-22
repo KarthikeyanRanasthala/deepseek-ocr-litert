@@ -108,17 +108,16 @@ def _sidecar_sha256_path(path: Path) -> Path:
 
 
 def compute_checkpoint_fingerprint(safetensors_path: Path) -> str:
-    """Fast (<2 ms) content digest of a safetensors checkpoint.
+    """Full-file streaming SHA-256 content digest of a safetensors checkpoint.
 
-    Hashes file size, 8-byte header length, full JSON metadata header, and bounded
-    payload boundary slices (<= 192 KiB total) so checkpoints differing in either
-    schema or weights produce distinct cache namespaces without hashing multi-GB files.
+    Validates the safetensors header bounds and hashes every byte of the file in
+    8 MiB chunks so any weight or schema modification (even a single tensor fine-tune)
+    produces a distinct cache namespace with zero collision risk.
     """
     st_size = safetensors_path.stat().st_size
     if st_size < 8:
         raise ValueError(f"Invalid safetensors file (too small: {st_size} B): {safetensors_path}")
     h = hashlib.sha256()
-    h.update(struct.pack("<Q", st_size))
     with safetensors_path.open("rb") as f:
         hdr_len_bytes = f.read(8)
         header_len = struct.unpack("<Q", hdr_len_bytes)[0]
@@ -127,21 +126,11 @@ def compute_checkpoint_fingerprint(safetensors_path: Path) -> str:
                 f"Invalid safetensors header_len={header_len} for file size {st_size}: {safetensors_path}"
             )
         h.update(hdr_len_bytes)
-        h.update(f.read(header_len))
-
-        payload_start = 8 + header_len
-        payload_len = st_size - payload_start
-        sample_chunk = 64 * 1024
-        if payload_len <= 3 * sample_chunk:
-            h.update(f.read(payload_len))
-        else:
-            # First, middle, and last 64 KiB of weight payload (3 seeks, <1 ms)
-            h.update(f.read(sample_chunk))
-            mid_off = payload_start + (payload_len // 2) - (sample_chunk // 2)
-            f.seek(mid_off)
-            h.update(f.read(sample_chunk))
-            f.seek(st_size - sample_chunk)
-            h.update(f.read(sample_chunk))
+        while True:
+            chunk = f.read(8 * 1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
     return h.hexdigest()
 
 

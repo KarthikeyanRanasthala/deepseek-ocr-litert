@@ -173,12 +173,17 @@ with tempfile.TemporaryDirectory(prefix="repro_moe_cts_") as td:
                     elif tag == "int8_ch":
                         assert full_accel, "Bug expects INT8 cts=False to report full_accel=True"
                         assert nz == 0, f"Expected all-zero silent corruption, got {nz} nonzeros"
+                    elif tag == "int4_b32":
+                        raise AssertionError("Bug expects INT4 cts=False to fail during Metal compilation")
                 finally:
                     c.close()
-            except Exception as exc:
+            except RuntimeError as exc:
                 details = "\n".join(f"    {line}" for line in str(exc).strip().splitlines())
                 print(f"{tag:8s} cts={str(cts):5s} -> {type(exc).__name__}:\n{details}")
                 assert tag == "int4_b32" and not cts, f"Unexpected failure for {tag} cts={cts}"
+                assert any(
+                    tok in str(exc) for tok in ("DelegateKernel", "CompiledModel", "compile", "Failed")
+                ), f"Unexpected RuntimeError text for INT4 cts=False: {exc}"
 ```
 
 ### Verified Output (Apple M4 Pro, `ai-edge-litert==2.4.1`)

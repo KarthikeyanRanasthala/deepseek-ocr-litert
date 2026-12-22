@@ -30,15 +30,6 @@ CHROME_BIN = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 # XML Entity Expansion ("Billion Laughs") and XXE DoS attacks.
 _FORBIDDEN_XML_DECL_RE = re.compile(r"<!\s*(?:doctype|entity)\b", re.IGNORECASE)
 
-# Linear-time tokenizer for balanced outer `<svg>...</svg>` extraction supporting nested `<svg>`.
-_SVG_TOKEN_RE = re.compile(
-    r"<!--.*?-->"
-    r"|<!\[CDATA\[.*?\]\]>"
-    r"|<\s*svg(?=\s|>|/)(?:[^<>\"']|\"[^\"]*\"|'[^']*')*>"
-    r"|</\s*svg\s*>",
-    re.IGNORECASE | re.DOTALL,
-)
-
 _CSP_POLICY = "default-src 'none'; img-src data:; style-src 'unsafe-inline'"
 
 
@@ -48,33 +39,99 @@ def _check_safe_svg_xml(svg_text: str) -> None:
         raise ValueError("Unsafe XML declaration rejected: <!DOCTYPE and <!ENTITY are not allowed.")
 
 
+def _find_tag_end(text: str, start: int) -> int:
+    """Finds the closing `>` of an XML tag starting at `start`, honoring quoted attributes in O(N)."""
+    n = len(text)
+    i = start
+    quote: str | None = None
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            if ch == quote:
+                quote = None
+        elif ch == '"' or ch == "'":
+            quote = ch
+        elif ch == ">":
+            return i
+        i += 1
+    return -1
+
+
 def extract_svg_block(raw_text: str) -> str | None:
     """Safely extracts the outermost balanced `<svg>...</svg>` (or self-closing `<svg .../>`) block.
 
+    Guaranteed O(N) worst-case scan (even on adversarial unclosed comments, CDATA, or quotes).
     Properly handles arbitrarily nested `<svg>` elements, XML comments, CDATA sections, and
     quoted attributes. Rejects `<!DOCTYPE` and `<!ENTITY` declarations before scanning.
     """
     _check_safe_svg_xml(raw_text)
+    lower = raw_text.lower()
+    n = len(raw_text)
+    i = 0
     start_idx: int | None = None
     depth = 0
-    for match in _SVG_TOKEN_RE.finditer(raw_text):
-        token = match.group(0)
-        if token.startswith("<!--") or token.startswith("<![CDATA["):
+
+    while i < n:
+        lt = raw_text.find("<", i)
+        if lt < 0:
+            break
+
+        # Skip XML comments in O(N) even when unclosed
+        if raw_text.startswith("<!--", lt):
+            end = raw_text.find("-->", lt + 4)
+            if end < 0:
+                break
+            i = end + 3
             continue
-        if token.startswith("</"):
-            if depth > 0:
-                depth -= 1
-                if depth == 0 and start_idx is not None:
-                    return raw_text[start_idx : match.end()]
-        else:
-            is_self_closing = token.rstrip().endswith("/>")
-            if depth == 0:
-                start_idx = match.start()
-                if is_self_closing:
-                    return raw_text[start_idx : match.end()]
-                depth = 1
-            elif not is_self_closing:
-                depth += 1
+
+        # Skip CDATA sections in O(N) even when unclosed
+        if raw_text.startswith("<![CDATA[", lt):
+            end = raw_text.find("]]>", lt + 9)
+            if end < 0:
+                break
+            i = end + 3
+            continue
+
+        # Check closing </svg>
+        if raw_text.startswith("</", lt):
+            j = lt + 2
+            while j < n and raw_text[j].isspace():
+                j += 1
+            if lower.startswith("svg", j):
+                k = j + 3
+                while k < n and raw_text[k].isspace():
+                    k += 1
+                if k < n and raw_text[k] == ">":
+                    if depth > 0:
+                        depth -= 1
+                        if depth == 0 and start_idx is not None:
+                            return raw_text[start_idx : k + 1]
+                    i = k + 1
+                    continue
+
+        # Check opening <svg ...> or self-closing <svg .../>
+        j = lt + 1
+        while j < n and raw_text[j].isspace():
+            j += 1
+        if lower.startswith("svg", j):
+            after = j + 3
+            if after < n and (raw_text[after].isspace() or raw_text[after] in ">/"):
+                gt = _find_tag_end(raw_text, after)
+                if gt < 0:
+                    break
+                is_self_closing = raw_text[lt:gt].rstrip().endswith("/")
+                if depth == 0:
+                    start_idx = lt
+                    if is_self_closing:
+                        return raw_text[start_idx : gt + 1]
+                    depth = 1
+                elif not is_self_closing:
+                    depth += 1
+                i = gt + 1
+                continue
+
+        i = lt + 1
+
     return None
 
 

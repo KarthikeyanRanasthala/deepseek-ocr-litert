@@ -129,14 +129,24 @@ echo "=== 3. Install APK & Stage Model + Fixture ==="
 "${ADB_CMD[@]}" install -r "$APK"
 
 REMOTE_SIZE="$("${ADB_CMD[@]}" shell "run-as ${PKG} stat -c%s files/${MODEL_NAME}" 2>/dev/null | tr -d '\r' || echo 0)"
+NEED_PUSH=1
 if [[ "$REMOTE_SIZE" == "$LOCAL_SIZE" ]]; then
-  echo "Model already staged in ${REMOTE_DIR}/${MODEL_NAME} (${LOCAL_SIZE} bytes); skipping push."
-else
-  TMP_STAGE="/data/local/tmp/${MODEL_NAME}"
-  TMP_SIZE="$("${ADB_CMD[@]}" shell stat -c%s "${TMP_STAGE}" 2>/dev/null | tr -d '\r' || echo 0)"
-  if [[ "$TMP_SIZE" != "$LOCAL_SIZE" ]]; then
-    "${ADB_CMD[@]}" push "$MODEL" "${TMP_STAGE}"
+  if command -v shasum >/dev/null 2>&1; then
+    LOCAL_SHA="$(shasum -a 256 "$MODEL" | awk '{print $1}')"
+  else
+    LOCAL_SHA="$(sha256sum "$MODEL" | awk '{print $1}')"
   fi
+  REMOTE_SHA="$("${ADB_CMD[@]}" shell "run-as ${PKG} sha256sum files/${MODEL_NAME}" 2>/dev/null | awk '{print $1}' | tr -d '\r' || true)"
+  if [[ -n "$REMOTE_SHA" && "$REMOTE_SHA" == "$LOCAL_SHA" ]]; then
+    echo "Model already staged in ${REMOTE_DIR}/${MODEL_NAME} (SHA-256 verified, ${LOCAL_SIZE} bytes); skipping push."
+    NEED_PUSH=0
+  else
+    echo "Staged model SHA-256 mismatch or unavailable (remote=${REMOTE_SHA:-none}); re-staging ${MODEL_NAME}."
+  fi
+fi
+if [[ "$NEED_PUSH" -eq 1 ]]; then
+  TMP_STAGE="/data/local/tmp/${MODEL_NAME}"
+  "${ADB_CMD[@]}" push "$MODEL" "${TMP_STAGE}"
   echo "Copying model into app-private UFS storage (${REMOTE_DIR}/${MODEL_NAME})..."
   "${ADB_CMD[@]}" shell "cat '${TMP_STAGE}' | run-as ${PKG} sh -c 'mkdir -p files && cat > files/${MODEL_NAME}' && rm -f '${TMP_STAGE}'"
 fi
@@ -148,6 +158,8 @@ PRIOR_STAY_ON="$("${ADB_CMD[@]}" shell settings get global stay_on_while_plugged
 restore_stay_on() {
   if [[ "$PRIOR_STAY_ON" =~ ^[0-9]+$ ]]; then
     "${ADB_CMD[@]}" shell settings put global stay_on_while_plugged_in "$PRIOR_STAY_ON" 2>/dev/null || true
+  else
+    "${ADB_CMD[@]}" shell settings delete global stay_on_while_plugged_in 2>/dev/null || true
   fi
 }
 trap restore_stay_on EXIT

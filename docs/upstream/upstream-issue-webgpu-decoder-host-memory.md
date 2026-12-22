@@ -8,7 +8,7 @@
 
 ## Summary
 
-Running `2.34–2.55 GiB` (`2.51–2.74 GB`) multimodal MoE `.litertlm` models end-to-end in Google Chrome WebGPU via unmodified `@litert-lm/core@0.22.0-nightly.20261220` achieves strong throughput (`179.9–193.1 tok/s` decode on Apple M4 Pro), but aggregate Chrome unified memory (`phys_footprint` summed across all 7 Chrome processes) remains **`9.05–10.67 GiB`** (`6.91–7.67 GiB` host RSS), compared to **`3.24–3.70 GiB`** single-process `phys_footprint` on native macOS `litert-lm==0.21.0`.
+Running `2.34–2.55 GiB` (`2.51–2.74 GB`) multimodal MoE `.litertlm` models end-to-end in Google Chrome WebGPU via unmodified `@litert-lm/core@0.22.0-nightly.20261220` achieves strong throughput (`179.9–193.1 approx. tok/s [chunks/s]` on Apple M4 Pro), but aggregate Chrome unified memory (`phys_footprint` summed across all 7 Chrome processes) remains **`9.05–10.67 GiB`** (`6.91–7.67 GiB` host RSS), compared to **`3.24–3.70 GiB`** single-process `phys_footprint` on native macOS `litert-lm==0.21.0`.
 
 In the existing `@litert-lm/core` runtime logs, the vision encoder explicitly releases its host weight memory immediately after compilation:
 
@@ -33,9 +33,9 @@ All `phys_footprint` and RSS values below are reported in binary **`GiB` (`1 GiB
 
 | Runtime & Configuration | File Size | Scope of Memory Measurement | Peak `phys_footprint` (`GiB`) | End `phys_footprint` (`GiB`) | Peak Host RSS (`GiB`) | Decode Throughput |
 | :--- | :---: | :--- | :---: | :---: | :---: | :---: |
-| `@litert-lm/core@0.22.0-nightly.20261220` (`8K int4_b32`, all-inline) | `2.55 GiB` (`2.736 GB`) | **7-process Chrome aggregate** | **`10.67 GiB`** (`10.665`) | `10.67 GiB` (`10.671`) | `7.67 GiB` (`7.672`) | `179.9 tok/s` |
-| `@litert-lm/core@0.22.0-nightly.20261220` (`4K int4_b32`, all-inline) | `2.55 GiB` (`2.734 GB`) | **7-process Chrome aggregate** | **`9.99 GiB`** (`9.989`) | `9.99 GiB` (`9.989`) | `7.63 GiB` (`7.629`) | `193.1 tok/s` |
-| `@litert-lm/core@0.22.0-nightly.20261220` (`4K int4_b128`, all-inline) | `2.34 GiB` (`2.507 GB`) | **7-process Chrome aggregate** | **`9.05 GiB`** (`9.052`) | `9.05 GiB` (`9.054`) | `6.91 GiB` (`6.909`) | `181.2 tok/s` |
+| `@litert-lm/core@0.22.0-nightly.20261220` (`8K int4_b32`, all-inline) | `2.55 GiB` (`2.736 GB`) | **7-process Chrome aggregate** | **`10.67 GiB`** (`10.665`) | `10.67 GiB` (`10.671`) | `7.67 GiB` (`7.672`) | `179.9 approx. tok/s (chunks/s)` |
+| `@litert-lm/core@0.22.0-nightly.20261220` (`4K int4_b32`, all-inline) | `2.55 GiB` (`2.734 GB`) | **7-process Chrome aggregate** | **`9.99 GiB`** (`9.989`) | `9.99 GiB` (`9.989`) | `7.63 GiB` (`7.629`) | `193.1 approx. tok/s (chunks/s)` |
+| `@litert-lm/core@0.22.0-nightly.20261220` (`4K int4_b128`, all-inline) | `2.34 GiB` (`2.507 GB`) | **7-process Chrome aggregate** | **`9.05 GiB`** (`9.052`) | `9.05 GiB` (`9.054`) | `6.91 GiB` (`6.909`) | `181.2 approx. tok/s (chunks/s)` |
 | Native `litert-lm==0.21.0` (`8K int4_b32` / `int4_b128`, macOS GPU) | `2.47–2.69 GiB` (`2.66–2.88 GB`) | **1-process native** | **`3.70 GiB`** | — | — | `205–210 tok/s` |
 | Native `litert-lm==0.21.0` (`4K int4_b32`, macOS GPU) | `2.55 GiB` (`2.734 GB`) | **1-process native** | **`3.24 GiB`** (`3.245`) | — | `3.27 GiB` | `223.3 tok/s` |
 

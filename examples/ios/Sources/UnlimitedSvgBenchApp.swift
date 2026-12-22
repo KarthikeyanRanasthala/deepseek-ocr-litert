@@ -279,11 +279,11 @@ final class BenchState: ObservableObject {
         log("CLiteRTLM C API: \(verSt == kLiteRtLmStatusOk ? "\(maj).\(minVer).\(pat)" : "err(\(verSt.rawValue))") | cores=\(ProcessInfo.processInfo.processorCount) | residency=\(enableMetalResidency)")
 
         if autorun {
-            startRun()
+            startRun(exitOnFinish: true)
         }
     }
 
-    func startRun() {
+    func startRun(exitOnFinish: Bool = false) {
         guard !running else { return }
         running = true
         let selectedBackend = backend.lowercased()
@@ -294,7 +294,16 @@ final class BenchState: ObservableObject {
         let residency = enableMetalResidency
 
         DispatchQueue.global(qos: .userInitiated).async {
-            defer { DispatchQueue.main.async { self.running = false } }
+            var exitCode: Int32 = 1
+            defer {
+                DispatchQueue.main.async { self.running = false }
+                if exitOnFinish {
+                    fflush(stdout)
+                    fflush(stderr)
+                    Thread.sleep(forTimeInterval: 0.25)
+                    Foundation.exit(exitCode)
+                }
+            }
 
             guard selectedBackend == "gpu" || selectedBackend == "cpu" else {
                 self.log("RUN_ERROR unsupported backend '\(selectedBackend)' (expected gpu or cpu)")
@@ -482,6 +491,7 @@ final class BenchState: ObservableObject {
                 }
                 if !keepGoing { return }
             }
+            exitCode = 0
             self.log("BENCH_DONE backend=\(selectedBackend)")
         }
     }

@@ -254,12 +254,16 @@ def test_checkpoint_fingerprinted_atomic_cache_isolation_and_sidecar_verificatio
     for d in (ckpt_a, ckpt_b, ckpt_c):
         d.mkdir()
 
-    # Same schema & size, different weight contents
+    # Same schema & size, different weight contents ONLY in interior of a >512 KiB payload
+    # (catches any regression back to boundary-only sampling)
+    w_a = torch.zeros((200_000,), dtype=torch.float32)  # 800 KiB payload
+    w_b = w_a.clone()
+    w_b[60_000] = 1.0  # Byte offset ~240 KiB: outside head/mid/tail 64 KiB windows
     st_a = ckpt_a / "model-00001-of-000001.safetensors"
     st_b = ckpt_b / "model-00001-of-000001.safetensors"
     st_c = ckpt_c / "model-00001-of-000001.safetensors"
-    save_file({"w": torch.zeros((16, 16), dtype=torch.float32)}, str(st_a))
-    save_file({"w": torch.ones((16, 16), dtype=torch.float32)}, str(st_b))
+    save_file({"w": w_a}, str(st_a))
+    save_file({"w": w_b}, str(st_b))
     # Different schema/shape
     save_file({"w_other": torch.zeros((8, 8), dtype=torch.float32)}, str(st_c))
 

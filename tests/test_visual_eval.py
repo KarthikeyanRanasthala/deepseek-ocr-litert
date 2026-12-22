@@ -230,6 +230,15 @@ def test_nested_svg_extraction():
     assert ve.extract_svg_block("<svg><g><svg></svg></g>") is None
     assert ve.extract_svg_block("plain text without vector") is None
 
+    # Adversarial unclosed comment/CDATA must finish in strict O(N) time (<0.2s on 320 KB)
+    import time
+
+    t0 = time.perf_counter()
+    assert ve.extract_svg_block("<!--" + ("a" * 320_000)) is None
+    assert ve.extract_svg_block("<![CDATA[" + ("b" * 320_000)) is None
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 0.25, f"extract_svg_block took {elapsed:.3f}s on unclosed comment/CDATA (expected O(N))"
+
 
 def test_real_fixtures_play_icon_and_bar_chart_alignment():
     play_png = Path("tests/fixtures/play_icon.png")

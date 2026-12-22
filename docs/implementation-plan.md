@@ -23,10 +23,11 @@ Roadmap for reusable **DeepSeek-OCR VLM family** (`baidu/Unlimited-SVG`, `deepse
 
 1. **External Publication & Upstream Contributions (Pending Explicit User Approval):**
    - Publish `v0.1.0` GitHub repository & Hugging Face model artifacts + SHA-256 checksums once user approves.
-   - Submit the three independently verified upstream issue drafts & patch under `docs/upstream/`:
+   - Submit the four independently verified upstream issue drafts & patch under `docs/upstream/`:
      - `externalize_tflite_flatbuffer.py` externalized `FLOAT32` `EMBEDDING_LOOKUP` GPU failure + verified patch (`google-ai-edge/LiteRT` & `LiteRT-LM`).
      - `GpuOptions.constant_tensor_sharing=False` breaking quantized `CUSTOM "moe"` on Metal (`google-ai-edge/LiteRT`).
-     - `WeightLoader::UploadWeightsOnWeb` mixed inline+external sections & post-compile host FlatBuffer memory retention hypothesis (`google-ai-edge/LiteRT-LM` WebGPU).
+     - `WeightLoader::UploadWeightsOnWeb` mixed inline+external sections bug (`google-ai-edge/LiteRT` primary / `LiteRT-LM` WebGPU consumer).
+     - WebGPU main-decoder host-memory release optimization request (`google-ai-edge/LiteRT-LM` WebGPU).
 2. **Optional Mobile Vision Latency Optimization (`1024 × 1024` Fast Mobile Variant) & Expanded Physical Mobile Eval:**
    - On physical Android hardware, `2048 × 2048` DeepEncoder accounts for `77–81%` of end-to-end wall time (`79.7–86.6 s` Mali-G615 GPU, `181.1–184.8 s` Mali-G57 GPU) while sparse MoE decode already achieves `8.3–13.7 tok/s`.
    - Evaluate an optional `1024 × 1024` (`273`-token, `4×` fewer SAM patches) vision profile and publish exact aligned SSIM/PSNR/text-fidelity trade-offs alongside the full-resolution `2048 × 2048` default.

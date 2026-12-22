@@ -46,13 +46,13 @@ def detect_repetition(
     ngram_size: int = 4,
     threshold: float = 0.80,
 ) -> tuple[bool, float]:
-    """Detects degenerate periodic repetition loops of any period P >= 1.
+    """Detects degenerate periodic repetition loops (periods P = 1..100 tokens).
 
     Uses unique n-gram coverage (`repeat_ratio = 1 - unique_ngrams / total_ngrams`) over
     multi-scale sliding windows (including the exact tail window where degeneration locks in).
     Catches 1-token (`"1 1 ..."`), 2-token (`"1 0 1 0 ..."`), 3-token (`"L 1 2 L 1 2 ..."`),
-    and full element loops (`"<rect .../><rect .../>"`) while preserving 0 false positives on
-    legitimate complex SVGs whose coordinates vary across repeated shapes.
+    and long multi-element loops (up to period ~100 tokens over a 520-token window) while
+    preserving 0 false positives on legitimate complex SVGs whose coordinates vary across shapes.
 
     Returns (is_repetitive, max_repeat_ratio).
     """
@@ -60,12 +60,13 @@ def detect_repetition(
     if len(tokens) < max(window_tokens, ngram_size * 4):
         return False, 0.0
 
-    # Multi-scale windows catch both short token cycles (P=1..12 over w=80) and longer
-    # element-level cycles (P=12..45 over w=160..240) without false positives on real SVGs.
+    # Multi-scale windows catch short token cycles (P=1..12 over w=80), element cycles
+    # (P=12..48 over w=160..240), and long multi-element cycles (P=48..100 over w=520).
     raw_specs = [
         (window_tokens, ngram_size),
         (max(window_tokens, 160), max(ngram_size, 4)),
         (max(window_tokens, 240), max(ngram_size, 5)),
+        (max(window_tokens, 520), max(ngram_size, 5)),
     ]
     window_specs: list[tuple[int, int]] = []
     for spec in raw_specs:

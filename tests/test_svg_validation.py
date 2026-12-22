@@ -56,6 +56,15 @@ def test_detects_periodic_multi_token_and_element_loops():
     rep_path = validate_svg_generation(path_loop)
     assert not rep_path.valid and rep_path.is_repetitive
 
+    # Longer multi-element cycles (period 60 and period 100 tokens)
+    cycle_60 = " ".join(f"t{i}" for i in range(60))
+    is_rep60, ratio60 = detect_repetition(" ".join([cycle_60] * 12))
+    assert is_rep60 and ratio60 >= 0.80
+
+    cycle_100 = " ".join(f"u{i}" for i in range(100))
+    is_rep100, ratio100 = detect_repetition(" ".join([cycle_100] * 8))
+    assert is_rep100 and ratio100 >= 0.80
+
 
 def test_detects_invalid_xml_and_premature_termination():
     truncated = '<svg xmlns="http://www.w3.org/2000/svg" width="1024"><g id="bg"><path d="M0 0H10"/>'
