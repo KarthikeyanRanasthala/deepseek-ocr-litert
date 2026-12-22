@@ -6,7 +6,6 @@ tags:
   - litert
   - litert-lm
   - litertlm
-  - tflite
   - deepseek-ocr
   - unlimited-svg
   - svg
@@ -19,13 +18,11 @@ tags:
   - edge
 base_model: baidu/Unlimited-SVG
 base_model_relation: quantized
-datasets:
-  - ernie-research/Unlimited-SVG-Bench
 ---
 
 # Unlimited-SVG for LiteRT-LM (Sparse Top-6 MoE + FP16 2048×2048 DeepEncoder, 4K / 8K / 16K / 32K)
 
-> **Release:** `v0.1.0` · **Conversion & Verification Source Repository:** [`KarthikeyanRanasthala/deepseek-ocr-litert`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert)  
+> **Release:** [`v0.1.0`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert/releases/tag/v0.1.0) · **Conversion & Verification Source Repository:** [`KarthikeyanRanasthala/deepseek-ocr-litert`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert)  
 > **Base Model:** [`baidu/Unlimited-SVG`](https://huggingface.co/baidu/Unlimited-SVG) (`rev 63a509cb`, MIT License, Copyright (c) 2026 Baidu)  
 > **Verified Official Runtimes (Physical Hardware Only):** Unmodified `litert-lm==0.21.0` (MacBook Pro M4 Pro Dawn WebGPU-over-Metal GPU & CPU), `CLiteRTLM.xcframework v0.21.0` (physical iPhone 15 native Metal GPU, single-fixture smoke), `litertlm-android:0.21.0` (physical iQOO Z10R CPU & Mali-G615 OpenCL GPU; physical OnePlus Pad Lite CPU & Mali-G57 OpenCL GPU — single-fixture smoke), and `@litert-lm/core@0.22.0-nightly.20261220` (Chrome WebGPU on M4 Pro). Primary compute graphs are **100% GPU-delegated** (`prefill_1060` 711/711, `decode` 684/684, `vision_encoder` 6,555/6,555 → `LITERT_CL` on Android Mali; 0 runtime CPU-fallback warnings on macOS/WebGPU; iPhone 15 verified via backend selection & cache serialization); the lightweight 4-node `vision_adapter` and `embedder` run on CPU XNNPACK inside `litert-lm` by design.
 
@@ -35,8 +32,8 @@ This release provides standalone, direct-from-checkpoint `.litertlm` conversions
 
 Key capabilities:
 - **Native Sparse Top-6 MoE (`CUSTOM "moe"`):** Dispatches only the 6 active routed experts out of 64 per token (+ 2 fused shared experts, FP32 router & weighted reduction, exact unnormalized top-6 softmax `norm_topk_prob=False`, `SiLU` SwiGLU).
-- **Fused GPU SDPA & In-Place KV Cache (`odml.sdpa_transposed` + `odml.cache_update`):** Sustains **`198–224 tok/s`** GPU decode on Apple M4 Pro from 4K through 32K context (`3,062–4,191 tok/s` prefill depending on context length).
-- **Compact Standalone `841.25 MB` FP16 `2048 × 2048` DeepEncoder + GPU-Native Vision Adapter:** Preserves the original `2048 × 2048` resolution and all `1,057` vision embeddings while cutting vision weights **2.00×** (`1,678.59 MB → 841.25 MB`), cutting warm vision latency **`1.58×`** (`5.07 s → 3.20 s`), and establishing a maximum estimated static active tensor size of **`96.0 MiB`** on mobile/browser presets (assuming fused `odml.sdpa_transposed` and FP16 vision activations; enforced `<= 96 MiB` in `tests/test_presets_and_buffers.py`).
+- **Fused GPU SDPA & In-Place KV Cache (`odml.sdpa_transposed` + `odml.cache_update`):** Sustains **`198–224 tok/s`** short-fixture GPU decode on Apple M4 Pro from 4K through 32K context (`3,062–4,191 tok/s` prefill depending on context length; sustained long-generation speed tapers to `104–151 tok/s` at 7K–19K tokens).
+- **Compact Standalone `841.25 MB` FP16 `2048 × 2048` DeepEncoder + Broadcast-Free Vision Adapter:** Preserves the original `2048 × 2048` resolution and all `1,057` vision embeddings while cutting vision weights **2.00×** (`1,678.59 MB → 841.25 MB`), cutting warm vision latency **`1.58×`** (`5.07 s → 3.20 s`), and establishing a maximum estimated static active tensor size of **`96.0 MiB`** on mobile/browser presets (assuming fused `odml.sdpa_transposed` and FP16 vision activations; enforced `<= 96 MiB` in [`tests/test_presets_and_buffers.py`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert/blob/main/tests/test_presets_and_buffers.py)). *(The lightweight 4-node vision adapter runs on CPU XNNPACK inside `litert-lm` by design.)*
 - **50-Image Stratified Subset Evaluation (`8K → 16K → 32K` Adaptive Escalation):** Achieves **`47/50 (94.0%)`** valid XML (`13.67/25` aligned PSNR) on `int4_b32` and **`49/50 (98.0%, 0 capped)`** (`14.72/25` aligned PSNR) on `int8_ch` across a 50-image (10%) stratified subset spanning all 15 categories of `ernie-research/Unlimited-SVG-Bench` under adaptive `8K → 16K → 32K` escalation on capped outputs (`0` repetition loops, `0` runtime GPU→CPU fallback warnings).
 - **Preserved Decoder Numerical Precision:** Enforces `prefer_activation_type: fp32` on the decoder while applying `prefer_activation_type: fp16` solely to the vision encoder.
 
@@ -57,7 +54,7 @@ Key capabilities:
 | **`unlimited-svg-m7-browser-4k-int4_b32.litertlm`** | Browser WebGPU Low-RAM (4K, 193 approx. tok/s, 9.99 GiB Chrome) | 4,096 | **96.0 MiB** | **2.734 GB** | `7a54e1a06a7280733731215ce58bacef97e6f18ae0a3a7922ce2b34a9818ded4` |
 | **`unlimited-svg-m7-browser-4k-int4_b128.litertlm`** | Browser WebGPU Minimal-RAM (4K, 181 approx. tok/s, 9.05 GiB Chrome) | 4,096 | **96.0 MiB** | **2.507 GB** | `1ebe9a1a915fd9d22ef09d0b3956e8c2aca21bc08dd7fb8c6177c0cafa15ded6` |
 
-*\*Maximum estimated static active tensor size assuming fused `odml.sdpa_transposed` and FP16 vision activations (enforced `<= 96.0 MiB` on mobile/browser presets in `tests/test_presets_and_buffers.py`).*
+*\*Maximum estimated static active tensor size assuming fused `odml.sdpa_transposed` and FP16 vision activations (enforced `<= 96.0 MiB` on mobile/browser presets in [`tests/test_presets_and_buffers.py`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert/blob/main/tests/test_presets_and_buffers.py)).*
 
 ---
 
@@ -84,6 +81,7 @@ def preprocess_unlimited_svg(image_path: str, out_png: str) -> str:
     img.save(out_png)
     return out_png
 
+Path("./litert_cache").mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory() as td:
     prep = preprocess_unlimited_svg("input.png", str(Path(td) / "prepared.png"))
     with lm.Engine(
@@ -105,19 +103,20 @@ print(svg)
 > **CRITICAL — Do NOT override `activation_data_type` to `FLOAT16` on the decoder!**  
 > Globally overriding decoder activations to FP16 causes catastrophic repetition loops (`"1 1 1..."`, 0% valid SVGs). Each `.litertlm` already encodes safe per-section defaults (`prefer_activation_type: fp16` on `tf_lite_vision_encoder`, `prefer_activation_type: fp32` on `tf_lite_prefill_decode`).
 
-### Download a Profile
+### Download a Profile & Run Standalone CLI
 ```sh
-# Desktop default (16K, INT4-b32, 2.888 GB)
+# Desktop default (16K, INT4-b32, 2.888 GB) + checksums + standalone CLI + sample image
 hf download karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM \
   unlimited-svg-m5-16k-int4_b32.litertlm SHA256SUMS.release.txt \
+  generate_svg.py samples/play_icon.png \
   --local-dir .
 
-# Verify integrity
+# Verify integrity (macOS)
 shasum -a 256 -c --ignore-missing SHA256SUMS.release.txt
-```
+# Verify integrity (Linux)
+sha256sum -c --ignore-missing SHA256SUMS.release.txt
 
-### Standalone CLI Example (Included in This Repo as `generate_svg.py`)
-```sh
+# Run standalone streaming SVG generation (zero extra repo dependencies)
 uv run --no-project --python 3.12 --with litert-lm==0.21.0 --with pillow \
   python generate_svg.py \
   --model unlimited-svg-m5-16k-int4_b32.litertlm \
@@ -126,12 +125,23 @@ uv run --no-project --python 3.12 --with litert-lm==0.21.0 --with pillow \
 ```
 *(When omitted, `--max-num-tokens` is auto-detected from `.litertlm` metadata and `--max-output-tokens` defaults to `max_num_tokens - 1200`. Full source, browser WebGPU demo, iOS Swift app, and Android Kotlin app live in [`KarthikeyanRanasthala/deepseek-ocr-litert`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert).)*
 
+### Official `litert-lm` CLI Note (Multimodal Prompt)
+If you invoke the `litert-lm` CLI directly, include the `<image_soft_token>` placeholder in the prompt so the image attachment binds properly (for non-square or alpha-transparent images, prefer `generate_svg.py`, which applies the exact EXIF transpose, white alpha compositing, and `2048 × 2048` RGB(127,127,127) bicubic padding):
+
+```sh
+litert-lm run --from-huggingface-repo karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM \
+  unlimited-svg-m5-16k-int4_b32.litertlm \
+  --backend gpu --vision-backend gpu \
+  --attachment samples/play_icon.png \
+  --prompt "<image_soft_token> SVG:"
+```
+
 ---
 
 ## Benchmarks (Apple MacBook Pro M4 Pro, 48 GB, macOS 27.3)
 
 ### 1. 50-Image Stratified Subset Evaluation (`8K → 16K → 32K` Adaptive Escalation)
-Evaluated on a **50-image stratified subset (10% of the 500-image [`ernie-research/Unlimited-SVG-Bench`](https://huggingface.co/datasets/ernie-research/Unlimited-SVG-Bench), `rev 7e733a76`, spanning all 15 categories; PSNR `/25` component + letterbox-aligned Chrome SSIM; not directly comparable to the full 500-image VQA+LPIPS+PSNR leaderboard)** using greedy decoding on `litert-lm==0.21.0` Dawn WebGPU-over-Metal GPU (`benchmarks/unlimited_svg_bench_50_manifest.json`, `scripts/fetch_bench_50.py`). `Up to 16K` and `Up to 32K` rows reflect an **adaptive `8K → 16K → 32K` retry policy on capped outputs** (not standalone 32K runs of all 50 images). Invalid outputs are scored `0` in all-50 denominators (`0` repetition loops, `0` runtime GPU→CPU fallback warnings):
+Evaluated on a **50-image stratified subset (10% of the 500-image [`ernie-research/Unlimited-SVG-Bench`](https://huggingface.co/datasets/ernie-research/Unlimited-SVG-Bench), `rev 7e733a76`, spanning all 15 categories; PSNR `/25` component + letterbox-aligned Chrome SSIM; not directly comparable to the full 500-image VQA+LPIPS+PSNR leaderboard)** using greedy decoding on `litert-lm==0.21.0` Dawn WebGPU-over-Metal GPU ([`benchmarks/unlimited_svg_bench_50_manifest.json`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert/blob/main/benchmarks/unlimited_svg_bench_50_manifest.json), [`scripts/fetch_bench_50.py`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert/blob/main/scripts/fetch_bench_50.py)). `Up to 16K` and `Up to 32K` rows reflect an **adaptive `8K → 16K → 32K` retry policy on capped outputs** (not standalone 32K runs of all 50 images). Invalid outputs are scored `0` in all-50 denominators (`0` repetition loops, `0` runtime GPU→CPU fallback warnings):
 
 | Quant Family & Policy Tier | Context Mix (`8K/16K/32K`) | Valid XML (All 50) | Capped | Mean Out Tok | Mean Decode | Mean Wall (Final / All Attempts*) | **Aligned SSIM (All 50)** | Aligned SSIM (Valid) | **Aligned PSNR `/25` (All 50)** | Sampled `phys_footprint` |
 | :--- | :---: | :---: | :---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: |
@@ -181,7 +191,7 @@ Selected complex images from `ernie-research/Unlimited-SVG-Bench` executed in is
 
 | Physical Device | Official Runtime | Recommended Profile | Verified Backends | Measured Performance (`play_icon`) & Disclosures |
 | :--- | :--- | :--- | :--- | :--- |
-| **MacBook Pro M4 Pro** (48 GB, macOS 27.3) | `litert-lm==0.21.0` (Dawn WebGPU-over-Metal) | `m5-16k-int4_b32` (default) / `m5-32k-int8_ch` (max fidelity) / `m4-8k-int4_b32` (compact) | **GPU** · CPU | `m4-8k`: `202.8–209.6 t/s`, prefill `3,993–3,997 t/s`, `3.71 GiB`; `m5-16k`: `199.9–203.6 t/s`, prefill `3,679–3,738 t/s`, `5.14–5.79 GiB`; `m5-32k`: `198.1–205.8 t/s`, prefill `3,062–3,183 t/s`, `8.01–8.53 GiB`; `m7-4k`: `202.4–224.1 t/s` GPU (`73.4 t/s` CPU, `3.24–3.27 GiB`) |
+| **MacBook Pro M4 Pro** (48 GB, macOS 27.3) | `litert-lm==0.21.0` (Dawn WebGPU-over-Metal) | `m5-16k-int4_b32` (default) / `m5-32k-int8_ch` (max fidelity) / `m4-8k-int4_b32` (compact) | **GPU** (all profiles) · **CPU** (`m7-mobile-4k`; historical M3 8K check) | `m4-8k`: `202.8–209.6 t/s`, prefill `3,993–3,997 t/s`, `3.71 GiB`; `m5-16k`: `199.9–203.6 t/s`, prefill `3,679–3,738 t/s`, `5.14–5.79 GiB`; `m5-32k`: `198.1–205.8 t/s`, prefill `3,062–3,183 t/s`, `8.01–8.53 GiB`; `m7-4k`: `202.4–224.1 t/s` GPU (`73.4 t/s` CPU, `3.24–3.27 GiB`) |
 | **Chrome WebGPU on M4 Pro** (macOS 27.3) | `@litert-lm/core@0.22.0-nightly.20261220` | `m7-browser-8k-int4_b32` / `4k` | **WebGPU** | `179.9–193.1 approx. tok/s (chunks/s)`, `9.99–10.67 GiB` (`int4_b32`) / `9.05 GiB` (`int4_b128`) across 7 Chrome procs, `SSIM = 0.9919` |
 | **iPhone 15** (A16 Bionic, 5.55 GiB RAM, `4,086 MiB` headroom, iOS 27.3) | `CLiteRTLM.xcframework v0.21.0` | `m7-mobile-4k-int4_b32` (`<=96.0 MiB` static est.) | **Native Metal GPU** (`residency=false`, warm cache) | **Single-fixture smoke (3/3 warm-cache pass):** Cool retest: `0.36 s` init, `24.49 s` wall, **`332.0 tok/s`** prefill, **`32.58 tok/s`** decode (clean exit `0`). Back-to-back warm runs: `323.6 / 271.4 tok/s` prefill · `11.63 → 4.06 tok/s` decode (−65% iter 2, wall `54.65 → 103.80 s`, vision `~33.1 → ~47.4 s`) · `2,321–2,328 MiB` post-conv `phys_footprint` (`1,768–1,775 MiB` headroom) · byte-identical `SSIM = 0.9935`. Initial cold launch under default residency hit jetsam (`SIGKILL 9`); cold launch with `residency=false` not yet re-tested. |
 | **iQOO Z10R** (Dimensity 7400 / Mali-G615 MC2, 7.27 GiB RAM, Android 16) | `litertlm-android:0.21.0` | `m7-mobile-4k-int4_b32` (`<=96.0 MiB` static est.) | **Mali-G615 OpenCL GPU** · **CPU (4t)** | **Single-fixture smoke:** GPU (`711/711` + `684/684` + `6,555/6,555` → `LITERT_CL`): `86.6 / 84.3 / 79.7 s` vision, `236.9 / 243.6 / 242.8 tok/s` prefill (`4.6×` CPU **prefill-only**), `11.60 / 12.58 / 12.26 tok/s` decode, `4.47 GiB` `dumpsys gpu` & `2.24 GiB` host `VmHWM` (non-additive), SSIM `0.9052 / 0.9845 / 0.9575`, die peak `70.9°C` (`SOC` `58.2°C`). CPU 4t: **`13.28 / 13.69 tok/s`** decode (beats Mali-G615 GPU), byte-identical `SSIM = 0.9921`. |
@@ -191,9 +201,14 @@ Selected complex images from `ernie-research/Unlimited-SVG-Bench` executed in is
 
 ## Reproducing From Baidu's Checkpoint
 
-Every preset is reproducible directly from `baidu/Unlimited-SVG` in a clean virtual environment (`mise install && uv sync --locked --no-dev`, zero TensorFlow, zero third-party `.litertlm` dependencies; pass `--source-date-epoch <unix_ts>` for whole-file determinism):
+Every preset is reproducible directly from `baidu/Unlimited-SVG` in a clean virtual environment (`mise install && uv sync --locked --no-dev`, zero TensorFlow, zero third-party `.litertlm` dependencies; pass `--source-date-epoch <unix_ts>` for whole-file determinism). Clone the conversion repository and download Baidu's safetensors checkpoint into `artifacts/baidu-unlimited-svg/` (see the [GitHub quickstart](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert#2-download-prebuilt-litertlm-artifacts-or-export-directly-from-baiduunlimited-svg) for the exact `snapshot_download` command):
 
 ```sh
+git clone https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert.git
+cd deepseek-ocr-litert
+mise install && uv sync --locked --no-dev
+# After downloading baidu/Unlimited-SVG (rev 63a509cb) into artifacts/baidu-unlimited-svg/:
+
 # Desktop (8K / 16K / 32K), Browser (all-inline, <=96.0 MiB), or Mobile (4K, <=96.0 MiB)
 uv run python scripts/build_unlimited_svg.py --preset desktop --moe-quant int4_b32 --max-seq-len 16384 --out artifacts/unlimited-svg-m5-16k-int4_b32.litertlm
 uv run python scripts/build_unlimited_svg.py --preset browser --out artifacts/unlimited-svg-m7-browser-8k-int4_b32.litertlm
@@ -204,9 +219,23 @@ uv run python scripts/build_unlimited_svg.py --preset mobile  --out artifacts/un
 
 ## Licensing & Attribution
 
-- **Model Weights & Upstream Architecture:** MIT License — [`baidu/Unlimited-SVG`](https://huggingface.co/baidu/Unlimited-SVG) (`Copyright (c) 2026 Baidu`) and [`deepseek-ai/DeepSeek-OCR`](https://huggingface.co/deepseek-ai/DeepSeek-OCR) (`Copyright (c) DeepSeek`).
-- **Benchmark Dataset:** MIT License — [`ernie-research/Unlimited-SVG-Bench`](https://huggingface.co/datasets/ernie-research/Unlimited-SVG-Bench) (`Copyright (c) 2026 Baidu`, arXiv:2612.24780).
-- **Conversion & Verification Toolchain:** Apache License 2.0 — [`KarthikeyanRanasthala/deepseek-ocr-litert`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert) (see `LICENSE` and `THIRD_PARTY_NOTICES.md`).
+- **Model Weights & Upstream Architecture:** MIT License — [`baidu/Unlimited-SVG`](https://huggingface.co/baidu/Unlimited-SVG) (`Copyright (c) 2026 Baidu`) and [`deepseek-ai/DeepSeek-OCR`](https://huggingface.co/deepseek-ai/DeepSeek-OCR) (`Copyright (c) 2023 DeepSeek`). See [`LICENSE`](LICENSE) (MIT) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+- **Evaluation Benchmark Dataset:** [`ernie-research/Unlimited-SVG-Bench`](https://huggingface.co/datasets/ernie-research/Unlimited-SVG-Bench) (arXiv:2612.24780; evaluated as a 50-image test subset — not used for training). The dataset repo's [`assets/LICENSE`](https://huggingface.co/datasets/ernie-research/Unlimited-SVG-Bench/blob/main/assets/LICENSE) contains the MIT License (`Copyright (c) 2026 Baidu`), though the dataset card itself omits a top-level license field.
+- **Standalone CLI (`generate_svg.py`) & Conversion Toolchain:** Apache License 2.0 — [`KarthikeyanRanasthala/deepseek-ocr-litert`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert) (see [`LICENSE-APACHE-2.0`](LICENSE-APACHE-2.0) in this repo and [`LICENSE`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert/blob/main/LICENSE) on GitHub).
+
+### Citation
+
+```bibtex
+@misc{baidu2026unlimitedsvg,
+  title={Unlimited-SVG: Native High-Resolution Scalable Vector Graphics Generation},
+  author={Baidu ERNIE Research},
+  year={2026},
+  eprint={2612.24780},
+  archivePrefix={arXiv},
+  primaryClass={cs.CV},
+  url={https://arxiv.org/abs/2612.24780}
+}
+```
 
 ### MIT License Notice (Required for Derived Model Weights)
 

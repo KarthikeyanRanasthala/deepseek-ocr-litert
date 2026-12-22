@@ -59,7 +59,7 @@ SOFTWARE.
 
 ## Bundled Test Fixture Attribution
 
-- **`tests/fixtures/unlimited_svg_logo.png`**
+- **`tests/fixtures/unlimited_svg_logo.png`** *(GitHub repository only; not distributed in the Hugging Face model repo)*
   - Origin: Verbatim byte-identical copy of `baidu/Unlimited-SVG/assets/logo.png` (verified revision `63a509cb`, SHA-256 `e1c533934d3d5abaa1666c8ce858d4f2195b14471c7e3b8f3da772972359652d`).
   - License & Trademark Notice: Distributed under the `baidu/Unlimited-SVG` MIT repository (`Copyright (c) 2026 Baidu`) solely as a visual regression test fixture. The image displays **Baidu** and **ERNIE** trademarks/logos; the MIT License does not grant trademark rights, and inclusion of this fixture does not imply endorsement by Baidu.
 

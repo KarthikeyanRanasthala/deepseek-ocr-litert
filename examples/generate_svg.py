@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Minimal streaming image-to-SVG example using unmodified upstream `litert-lm`.
 
-Usage:
-    uv run python examples/generate_svg.py \
-        --model artifacts/unlimited-svg-m4-8k-int4_b32.litertlm \
-        --image tests/fixtures/play_icon.png \
+Usage (standalone):
+    uv run --no-project --python 3.12 --with litert-lm==0.21.0 --with pillow \\
+        python generate_svg.py \\
+        --model unlimited-svg-m5-16k-int4_b32.litertlm \\
+        --image samples/play_icon.png \\
         --out output.svg
 """
 
