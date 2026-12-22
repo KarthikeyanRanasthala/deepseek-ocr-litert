@@ -1,0 +1,65 @@
+[
+  {
+    "file": "play_icon.png",
+    "category": "icon",
+    "expected_labels": []
+  },
+  {
+    "file": "bar_chart.png",
+    "category": "chart_simple",
+    "expected_labels": []
+  },
+  {
+    "file": "unlimited_svg_logo.png",
+    "category": "logo_text",
+    "expected_labels": [
+      "Unlimited",
+      "SVG"
+    ]
+  },
+  {
+    "file": "gradient_badge.png",
+    "category": "gradients",
+    "expected_labels": []
+  },
+  {
+    "file": "flowchart_diagram.png",
+    "category": "diagram_small_text",
+    "expected_labels": [
+      "Sparse MoE",
+      "Image Input",
+      "DeepEncoder",
+      "Router",
+      "Routed Experts",
+      "Shared Experts",
+      "Streaming SVG Output"
+    ]
+  },
+  {
+    "file": "annotated_line_chart.png",
+    "category": "chart_small_text",
+    "expected_labels": [
+      "GPU Decode Throughput",
+      "250",
+      "200",
+      "150",
+      "100",
+      "50",
+      "M0 CPU",
+      "M1 Dense",
+      "M3 SDPA",
+      "Sparse INT4",
+      "Sparse INT8"
+    ]
+  },
+  {
+    "file": "complex_illustration.png",
+    "category": "illustration_complex",
+    "expected_labels": []
+  },
+  {
+    "file": "natural_photo_scene.png",
+    "category": "photograph_textured",
+    "expected_labels": []
+  }
+]

@@ -1,0 +1,19 @@
+# Original community artifact & Milestone 1 immutable dense GPU baseline
+47acb0dbf79cf276b881834627530bc4b7ede34e1e937535b673f7d03554331c  artifacts/mlboydaisuke-unlimited-svg-litert/unlimited-svg.litertlm
+ee9da3781278957abb0660fcc0f37702cd114f6acda445cf6dd2bca5915a918e  artifacts/unlimited-svg-dense-gpu.litertlm
+
+# Milestone 3 immutable sparse GPU decoder baselines (8K context, FP32 vision unchanged)
+a6b86b473b1ebcb582eef240fe452cd95b82a04c06d5c92b562754ba56275e61  artifacts/unlimited-svg-sparse-gpu-int8_ch-sdpa.litertlm
+746081bcba8f5575cc8ed7f1d577dd091bf7734a6e5b422f5557d577abd93e78  artifacts/unlimited-svg-sparse-gpu-int4_b32-sdpa.litertlm
+44d7136fc2eacb7f7445f0fc705ae7a99e8aa706e4a1a1921da05064ea0ab740  artifacts/unlimited-svg-sparse-gpu-int4_b128-sdpa.litertlm
+
+# Milestone 4 immutable standalone sparse GPU baselines (8K context, 841 MB FP16 2048x2048 vision + GPU-native adapter)
+d9affd301d4ccb5818b2f5cfabba83e98992fa374bc08d06c7315db51770aa01  artifacts/unlimited-svg-m4-8k-int8_ch.litertlm
+1cc94d0b70ae0b211fa8d83de006491f8094768a6824d4844b3f487df4684f79  artifacts/unlimited-svg-m4-8k-int4_b32.litertlm
+585f12b0a391f4973308fdbf4b007616df76fc23c38a576932896206fe7737c6  artifacts/unlimited-svg-m4-8k-int4_b128.litertlm
+
+# Milestone 5 immutable standalone long-context sparse GPU baselines (16K & 32K context, 841 MB FP16 2048x2048 vision)
+7197a196d2886cfd5ed686d71bf33404d05faf8bf37296cddf1fa75347868bf8  artifacts/unlimited-svg-m5-16k-int8_ch.litertlm
+e25a2335f43c94a735706d6ca4c0639afecb2db42296297d00b931c35677824e  artifacts/unlimited-svg-m5-16k-int4_b32.litertlm
+9ab951c0ac9282d5c2585c416e34a4aa0fedc96c6ca1f3e77d98512f26a470da  artifacts/unlimited-svg-m5-32k-int8_ch.litertlm
+bc762df0184157331032f21ded9e01c7df6b67e93508cafb3e5d89de0a5c2a4d  artifacts/unlimited-svg-m5-32k-int4_b32.litertlm

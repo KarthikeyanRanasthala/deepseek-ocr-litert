@@ -1,0 +1,37 @@
+--- a/litert/tools/externalize_tflite_flatbuffer.py
++++ b/litert/tools/externalize_tflite_flatbuffer.py
+@@ -257,11 +257,17 @@ def _shareable_weight_tensor_indices(
+   """
+   depthwise_conv = _enum_value(schema.BuiltinOperator, "DEPTHWISE_CONV_2D")
++  embedding_lookup = _enum_value(schema.BuiltinOperator, "EMBEDDING_LOOKUP")
+   custom_op = _enum_value(schema.BuiltinOperator, "CUSTOM")
+   stablehlo_composite = _enum_value(
+       schema.BuiltinOperator, "STABLEHLO_COMPOSITE"
+   )
++  quantized_embedding_types = {
++      _enum_value(schema.TensorType, "INT2"),
++      _enum_value(schema.TensorType, "INT4"),
++      _enum_value(schema.TensorType, "INT8"),
++  }
+   weight_ops = {
+-      _enum_value(schema.BuiltinOperator, "EMBEDDING_LOOKUP"),
++      embedding_lookup,
+       _enum_value(schema.BuiltinOperator, "FULLY_CONNECTED"),
+       _enum_value(schema.BuiltinOperator, "CONV_2D"),
+       depthwise_conv,
+@@ -279,6 +285,15 @@ def _shareable_weight_tensor_indices(
+             # The GPU parser transposes these weights on the CPU. Keep them
+             # inline even if another supported operator shares the tensor.
+             inline_weight_tensors.add((sg_idx, weight_idx))
++          elif builtin_code == embedding_lookup:
++            weight_tensor = subgraph.tensors[weight_idx]
++            if int(weight_tensor.type) not in quantized_embedding_types:
++              # ML Drift GPU's EMBEDDING_LOOKUP parser and IR converter only
++              # support external/shared weights for quantized (INT2/INT4/INT8)
++              # tables; externalized FLOAT32 weights either fail GPU delegation
++              # or abort in ConvertEmbeddingLookup (see LiteRT #13133). Keep
++              # non-quantized lookup tables (e.g. FP32 RoPE tables) inline.
++              inline_weight_tensors.add((sg_idx, weight_idx))
+       elif builtin_code == stablehlo_composite:
+         comp_name = getattr(op.builtinOptions2, "name", None)
+         if isinstance(comp_name, bytes):

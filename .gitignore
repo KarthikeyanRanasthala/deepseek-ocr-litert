@@ -1,0 +1,30 @@
+# Python / virtualenvs
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Build / artifacts / model weights (never commit large weights or generated artifacts)
+artifacts/
+checkpoints/
+models/
+weights/
+*.tflite
+*.litertlm
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.npz
+*.onnx
+*.cache
+.litertlm_cache/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
