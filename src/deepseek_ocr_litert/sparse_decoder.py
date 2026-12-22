@@ -1,7 +1,8 @@
 """Milestone 3: Reproducible full Unlimited-SVG sparse GPU decoder for LiteRT-LM.
 
-Architecture matches `baidu/Unlimited-SVG` (`modeling_deepseekv2.py`, MIT License, Copyright (c) 2026 Baidu;
-base `deepseek-ai/DeepSeek-OCR`, MIT License, Copyright (c) 2023 DeepSeek):
+Architecture matches `baidu/Unlimited-SVG` (repo/weights: MIT License, Copyright (c) 2026 Baidu;
+upstream `modeling_deepseekv2.py` carries an Apache-2.0 header; base `deepseek-ai/DeepSeek-OCR`,
+MIT License, Copyright (c) 2023 DeepSeek):
 - 12 layers: Layer 0 dense SwiGLU (6848), Layers 1..11 MoE (64 routed experts, top-6, 896 width,
   2 fused shared experts 1792 width, FP32 softmax router with norm_topk_prob=False, SiLU).
 - Standard Llama MHA (use_mla=False, 10 Q/KV heads, head_dim=128, no biases).
@@ -36,7 +37,12 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from deepseek_ocr_litert.config import UnlimitedSVGDecoderConfig
-from deepseek_ocr_litert.moe_implementations import MoELayerWeights
+from deepseek_ocr_litert.moe_implementations import MoELayerWeights, validate_decoder_config
+
+
+def is_moe_layer(layer_idx: int, config: UnlimitedSVGDecoderConfig) -> bool:
+    """Returns True when `layer_idx` is a sparse MoE layer per DeepSeek-V2 config."""
+    return layer_idx >= config.first_k_dense_replace and (layer_idx % config.moe_layer_freq == 0)
 
 
 class RMSNorm(nn.Module):
@@ -46,8 +52,11 @@ class RMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.ones(dim, dtype=torch.float32))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        var = (x * x).mean(dim=-1, keepdim=True)
-        return x * torch.rsqrt(var + self.eps) * self.weight
+        input_dtype = x.dtype
+        x_fp32 = x.float()
+        var = x_fp32.pow(2).mean(dim=-1, keepdim=True)
+        normed = x_fp32 * torch.rsqrt(var + self.eps)
+        return normed.to(input_dtype) * self.weight.to(input_dtype)
 
 
 class RopeTable(nn.Module):
@@ -103,6 +112,7 @@ class SparseMoEBlock(nn.Module):
         two_consumer_guard: bool = False,
     ):
         super().__init__()
+        validate_decoder_config(config)
         self.layer_idx = layer_idx
         self.config = config
         self.placeholder_moe = placeholder_moe
@@ -140,6 +150,8 @@ class SparseMoEBlock(nn.Module):
         x_flat = hidden_states.reshape(bsz * seq_len, hdim)
         scores = torch.softmax(self.router(x_flat), dim=-1)
         top_w_2d, top_i_2d = torch.ops.tfl.topk_v2(scores, self.config.num_experts_per_tok)
+        if self.config.norm_topk_prob and self.config.num_experts_per_tok > 1:
+            top_w_2d = top_w_2d / (top_w_2d.sum(dim=-1, keepdim=True) + 1e-20)
         top_w = top_w_2d.reshape(bsz, seq_len, self.config.num_experts_per_tok)
         top_i = top_i_2d.reshape(bsz, seq_len, self.config.num_experts_per_tok)
 
@@ -166,20 +178,26 @@ class SparseMoEBlock(nn.Module):
 
 
 class DecoderAttention(nn.Module):
-    """Standard Llama MHA supporting either unfused bmm_4d+DUS or fused odml.cache_update + odml.sdpa_transposed."""
+    """Standard Llama MHA/GQA supporting either unfused bmm_4d+DUS or fused odml.cache_update + odml.sdpa_transposed."""
 
     def __init__(self, config: UnlimitedSVGDecoderConfig, *, use_gpu_sdpa_composites: bool = False):
         super().__init__()
+        validate_decoder_config(config)
         self.num_heads = config.num_attention_heads
+        self.num_kv_heads = config.num_key_value_heads
+        self.num_kv_groups = self.num_heads // self.num_kv_heads
         self.head_dim = config.head_dim
         self.hidden_size = config.hidden_size
+        self.q_dim = self.num_heads * self.head_dim
+        self.kv_dim = self.num_kv_heads * self.head_dim
         self.scale = 1.0 / math.sqrt(config.head_dim)
         self.use_gpu_sdpa_composites = use_gpu_sdpa_composites
 
-        self.q_proj = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
-        self.k_proj = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
-        self.v_proj = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
-        self.o_proj = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
+        bias = bool(config.attention_bias)
+        self.q_proj = nn.Linear(config.hidden_size, self.q_dim, bias=bias)
+        self.k_proj = nn.Linear(config.hidden_size, self.kv_dim, bias=bias)
+        self.v_proj = nn.Linear(config.hidden_size, self.kv_dim, bias=bias)
+        self.o_proj = nn.Linear(self.q_dim, config.hidden_size, bias=bias)
 
     def forward(
         self,
@@ -189,19 +207,19 @@ class DecoderAttention(nn.Module):
         pos0: torch.Tensor,                   # scalar INT32
         zero: torch.Tensor,                   # scalar INT32 (0)
         causal_mask: torch.Tensor,            # [1, 1, T, C]
-        k_cache: torch.Tensor,                # [1, H, C, D_h]
-        v_cache: torch.Tensor,                # [1, H, D_h, C]
+        k_cache: torch.Tensor,                # [1, H_kv, C, D_h]
+        v_cache: torch.Tensor,                # [1, H_kv, D_h, C]
         param_tensor: torch.Tensor | None = None,  # [1, 1, 1, 7] INT32 for GPU SDPA composites
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         bsz, seq_len, hdim = hidden_states.shape
         x_flat = hidden_states.reshape(bsz * seq_len, hdim)
 
         q = self.q_proj(x_flat).reshape(1, seq_len, self.num_heads, self.head_dim).permute(0, 2, 1, 3)
-        k = self.k_proj(x_flat).reshape(1, seq_len, self.num_heads, self.head_dim).permute(0, 2, 1, 3)
+        k = self.k_proj(x_flat).reshape(1, seq_len, self.num_kv_heads, self.head_dim).permute(0, 2, 1, 3)
 
         if self.use_gpu_sdpa_composites:
             assert param_tensor is not None
-            v_ntd = self.v_proj(x_flat).reshape(1, seq_len, self.num_heads, self.head_dim).permute(0, 2, 1, 3)
+            v_ntd = self.v_proj(x_flat).reshape(1, seq_len, self.num_kv_heads, self.head_dim).permute(0, 2, 1, 3)
             q = _apply_neox_rope(q, cos_h, sin_h)
             k = _apply_neox_rope(k, cos_h, sin_h)
 
@@ -215,7 +233,7 @@ class DecoderAttention(nn.Module):
                 v_cache,
                 indices_k=k_idx,
                 indices_v=v_idx,
-                kv_heads=self.num_heads,
+                kv_heads=self.num_kv_heads,
                 kv_batch_size=1,
                 cache_len=k_cache.shape[2],
                 head_size=self.head_dim,
@@ -237,22 +255,25 @@ class DecoderAttention(nn.Module):
                 is_causal=True,
                 use_sdpa_composite=True,
             )
-            attn_flat = attn.reshape(bsz * seq_len, hdim)
+            attn_flat = attn.reshape(bsz * seq_len, self.q_dim)
             out = self.o_proj(attn_flat).reshape(1, seq_len, hdim)
             return out, k_cache, v_cache
 
-        v = self.v_proj(x_flat).reshape(1, seq_len, self.num_heads, self.head_dim).permute(0, 2, 3, 1)
+        v = self.v_proj(x_flat).reshape(1, seq_len, self.num_kv_heads, self.head_dim).permute(0, 2, 3, 1)
         q = _apply_neox_rope(q, cos_h, sin_h) * self.scale
         k = _apply_neox_rope(k, cos_h, sin_h)
 
         k_cache = dus_mod.dynamic_update_slice(k_cache, k, [zero, zero, pos0, zero])
         v_cache = dus_mod.dynamic_update_slice(v_cache, v, [zero, zero, zero, pos0])
 
+        k_for_attn = k_cache.repeat_interleave(self.num_kv_groups, dim=1) if self.num_kv_groups > 1 else k_cache
+        v_for_attn = v_cache.repeat_interleave(self.num_kv_groups, dim=1) if self.num_kv_groups > 1 else v_cache
+
         # bmm_4d(a, b) computes a @ b^T on the last two dims
-        scores = bmm4_mod.bmm_4d(q, k_cache) + causal_mask  # [1, H, T, C]
+        scores = bmm4_mod.bmm_4d(q, k_for_attn) + causal_mask  # [1, H, T, C]
         probs = torch.softmax(scores, dim=-1)
-        attn = bmm4_mod.bmm_4d(probs, v_cache)              # [1, H, T, D_h]
-        attn = attn.permute(0, 2, 1, 3).reshape(bsz * seq_len, hdim)
+        attn = bmm4_mod.bmm_4d(probs, v_for_attn)              # [1, H, T, D_h]
+        attn = attn.permute(0, 2, 1, 3).reshape(bsz * seq_len, self.q_dim)
         out = self.o_proj(attn).reshape(1, seq_len, hdim)
         return out, k_cache, v_cache
 
@@ -268,11 +289,12 @@ class SparseDecoderLayer(nn.Module):
         use_gpu_sdpa_composites: bool = False,
     ):
         super().__init__()
+        validate_decoder_config(config)
         self.layer_idx = layer_idx
         self.input_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.self_attn = DecoderAttention(config, use_gpu_sdpa_composites=use_gpu_sdpa_composites)
         self.post_attention_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
-        if layer_idx < config.first_k_dense_replace:
+        if not is_moe_layer(layer_idx, config):
             self.mlp = DenseSwiGLUMLP(config.hidden_size, config.intermediate_size)
             self.is_moe = False
         else:
@@ -332,6 +354,7 @@ class SparseUnlimitedSVGDecoder(nn.Module):
         split_lm_head: bool = False,
     ):
         super().__init__()
+        validate_decoder_config(config)
         self.config = config
         self.max_seq_len = max_seq_len or config.export_max_seq_len
         self.placeholder_moe = placeholder_moe
@@ -382,6 +405,11 @@ class SparseUnlimitedSVGDecoder(nn.Module):
                 layer.self_attn.k_proj.weight.data.copy_(f.get_tensor(f"{p}.self_attn.k_proj.weight").float())
                 layer.self_attn.v_proj.weight.data.copy_(f.get_tensor(f"{p}.self_attn.v_proj.weight").float())
                 layer.self_attn.o_proj.weight.data.copy_(f.get_tensor(f"{p}.self_attn.o_proj.weight").float())
+                if self.config.attention_bias:
+                    layer.self_attn.q_proj.bias.data.copy_(f.get_tensor(f"{p}.self_attn.q_proj.bias").float())
+                    layer.self_attn.k_proj.bias.data.copy_(f.get_tensor(f"{p}.self_attn.k_proj.bias").float())
+                    layer.self_attn.v_proj.bias.data.copy_(f.get_tensor(f"{p}.self_attn.v_proj.bias").float())
+                    layer.self_attn.o_proj.bias.data.copy_(f.get_tensor(f"{p}.self_attn.o_proj.bias").float())
                 if not layer.is_moe:
                     layer.mlp.gate_proj.weight.data.copy_(f.get_tensor(f"{p}.mlp.gate_proj.weight").float())
                     layer.mlp.up_proj.weight.data.copy_(f.get_tensor(f"{p}.mlp.up_proj.weight").float())
@@ -512,6 +540,77 @@ def make_sample_kwargs(
     return kwargs
 
 
+def _quantize_moe_weight(
+    w: np.ndarray,
+    *,
+    num_bits: int,
+    granularity_name: str,
+    floor_zero_scales: float = 2.0**-14,
+):
+    """Quantizes an OHWI MoE expert weight tensor with safe minimum scale flooring.
+
+    Floors tiny/zero channel or block scales to `floor_zero_scales` (default `2^-14`,
+    the smallest positive normal FP16 value) BEFORE calling `uniform_quantize` so
+    `quantized_data` is computed consistently against the floored scale with zero
+    division-by-zero warnings and no dequantization blowup on near-zero blocks.
+    """
+    from litert_quantizer import qtyping
+    from litert_quantizer.algorithms.uniform_quantize import common_quantize
+    from litert_quantizer.algorithms.uniform_quantize import uniform_quantize_tensor as uqt
+    from litert_quantizer.algorithms.utils import common_utils
+
+    granularity = getattr(qtyping.QuantGranularity, granularity_name)
+    tcfg = qtyping.TensorQuantizationConfig(
+        num_bits=num_bits,
+        symmetric=True,
+        granularity=granularity,
+        dtype=qtyping.TensorDataType.INT,
+        quantized_dimensions=(0, 1),
+    )
+    op_info = qtyping.OpInfo(
+        op=None,
+        op_name=qtyping.TFLOperationName.CUSTOM_OP,
+        subgraph_op_index=0,
+        op_quant_config=qtyping.OpQuantizationConfig(
+            weight_tensor_config=tcfg,
+            compute_precision=qtyping.ComputePrecision.INTEGER,
+            explicit_dequantize=False,
+        ),
+    )
+    tensor_min_max = common_quantize.init_tensor_min_max(w, op_info)
+    signed = tcfg.dtype != qtyping.TensorDataType.UINT
+    zp, scale = uqt.tensor_zp_scale_from_min_max(
+        tensor_min_max["min"],
+        tensor_min_max["max"],
+        tcfg.num_bits,
+        tcfg.symmetric,
+        tcfg.granularity,
+        None,
+        signed=signed,
+    )
+    if floor_zero_scales > 0 and scale is not None:
+        scale = np.maximum(scale, np.array(floor_zero_scales, dtype=scale.dtype))
+
+    quantized_dim = common_utils.get_weight_quantized_dim(op_info, w, tcfg.granularity)
+    is_multi_axis = isinstance(quantized_dim, (list, tuple))
+    params = qtyping.UniformQuantParams(
+        scale=scale,
+        zero_point=zp,
+        num_bits=tcfg.num_bits,
+        symmetric=tcfg.symmetric,
+        quantized_dimension=(quantized_dim if not is_multi_axis else None),
+        quantized_dimensions=(quantized_dim if is_multi_axis else None),
+        block_size=uqt.extract_block_size_from_granularity(tcfg.granularity),
+        signed=signed,
+    )
+    quantized_vars = uqt.uniform_quantize(
+        w,
+        params,
+        uqt.is_blockwise(tcfg.granularity),
+    )
+    return dataclasses.replace(params, quantized_data=quantized_vars)
+
+
 def graft_moe_weights(
     stub_tflite_path: Path,
     dst_tflite_path: Path,
@@ -533,12 +632,11 @@ def graft_moe_weights(
       - down_proj:           `[hidden_size, n_routed_experts, 1, moe_intermediate_size]`
     """
     from litert_quantizer import model_modifier as mm
-    from litert_quantizer import qtyping
-    from litert_quantizer.algorithms.uniform_quantize import naive_min_max_quantize as nmm
     from litert_quantizer.transformations import quantize_tensor as qt
     from litert_quantizer.transformations import transformation_utils as tu
     from litert_quantizer.utils import tfl_flatbuffer_utils as tfu
 
+    validate_decoder_config(config)
     projections = ("gate_proj", "up_proj", "down_proj")
     model = tfu.read_model(tfu.get_model_content(str(stub_tflite_path)))
 
@@ -561,12 +659,11 @@ def graft_moe_weights(
                     raise ValueError(f"Marker value {val} does not match layer={layer}, slot={slot}")
                 sites.setdefault((layer, slot), []).append((si, ti))
 
-    expected_layers = range(config.first_k_dense_replace, config.num_hidden_layers)
+    expected_layers = [li for li in range(config.num_hidden_layers) if is_moe_layer(li, config)]
     expected_keys = {(li, s) for li in expected_layers for s in range(3)}
     if set(sites.keys()) != expected_keys:
         raise ValueError(f"Placeholder mismatch: found {sorted(sites.keys())}, expected {sorted(expected_keys)}")
 
-    granularity = getattr(qtyping.QuantGranularity, granularity_name) if num_bits is not None else None
     seen_buffers: set[int] = set()
     grafted_summary: list[dict[str, Any]] = []
 
@@ -584,30 +681,12 @@ def graft_moe_weights(
         if num_bits is None:
             params = None
         else:
-            tcfg = qtyping.TensorQuantizationConfig(
+            params = _quantize_moe_weight(
+                w,
                 num_bits=num_bits,
-                symmetric=True,
-                granularity=granularity,
-                dtype=qtyping.TensorDataType.INT,
-                quantized_dimensions=(0, 1),
+                granularity_name=granularity_name,
+                floor_zero_scales=floor_zero_scales,
             )
-            op_info = qtyping.OpInfo(
-                op=None,
-                op_name=qtyping.TFLOperationName.CUSTOM_OP,
-                subgraph_op_index=0,
-                op_quant_config=qtyping.OpQuantizationConfig(
-                    weight_tensor_config=tcfg,
-                    compute_precision=qtyping.ComputePrecision.INTEGER,
-                    explicit_dequantize=False,
-                ),
-            )
-            params = nmm.get_tensor_quant_params(op_info, tcfg, w)
-            # Floor tiny/zero scales to prevent XNNPACK zero-scale allocation failures
-            if floor_zero_scales > 0 and params.scale is not None:
-                params = dataclasses.replace(
-                    params,
-                    scale=np.maximum(params.scale, np.array(floor_zero_scales, dtype=params.scale.dtype)),
-                )
 
         origin: dict[int, int] = {}
         buf_ids: set[int] = set()

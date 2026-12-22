@@ -6,19 +6,21 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.RectF
+import android.graphics.Rect
+import android.media.ExifInterface
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import android.view.WindowManager
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
-import android.widget.ArrayAdapter
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.google.ai.edge.litertlm.Backend
@@ -31,6 +33,7 @@ import com.google.ai.edge.litertlm.ExperimentalFlags
 import com.google.ai.edge.litertlm.Message
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
@@ -43,6 +46,7 @@ import java.io.StringReader
 import java.util.concurrent.Executors
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Minimal physical-device benchmark & validation app calling Google's official
@@ -50,9 +54,9 @@ import kotlin.math.min
  *
  * Supports both interactive UI runs and automated ADB Intent launches:
  *   adb shell am start -n dev.deepseekocr.unlimitedsvg.bench/.MainActivity \
- *     --es model_path /data/local/tmp/unlimited-svg-m7-mobile-4k-int4_b32.litertlm \
- *     --es image_path /data/local/tmp/play_icon.png \
- *     --es backend cpu --ei threads 6 --ei max_num_tokens 4096 --ei repeat 2 --ez autorun true
+ *     --es model_path /data/user/0/dev.deepseekocr.unlimitedsvg.bench/files/unlimited-svg-m7-mobile-4k-int4_b32.litertlm \
+ *     --es image_path /data/user/0/dev.deepseekocr.unlimitedsvg.bench/files/play_icon.png \
+ *     --es backend cpu --ei threads 4 --ei max_num_tokens 4096 --ei repeat 2 --ez autorun true
  */
 class MainActivity : AppCompatActivity() {
 
@@ -60,6 +64,7 @@ class MainActivity : AppCompatActivity() {
         private const val TAG = "UnlimitedSvgBench"
         private const val IMAGE_SIZE = 2048
         private const val PROMPT = "<image_soft_token> SVG:"
+        private val SUPPORTED_BACKENDS = listOf("cpu", "gpu", "npu")
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -67,10 +72,22 @@ class MainActivity : AppCompatActivity() {
     private val engineDispatcher = Executors.newSingleThreadExecutor { r ->
         Thread(r, "litert-lm-owner")
     }.asCoroutineDispatcher()
+    private var activeJob: Job? = null
     private var activeLogFile: File? = null
     private lateinit var logView: TextView
     private lateinit var backendSpinner: Spinner
     private lateinit var runButton: Button
+
+    private fun resolveDefaultFile(fileName: String): String {
+        val privateFile = File(filesDir, fileName)
+        if (privateFile.exists()) return privateFile.absolutePath
+        val extDir = getExternalFilesDir(null)
+        if (extDir != null) {
+            val extFile = File(extDir, fileName)
+            if (extFile.exists()) return extFile.absolutePath
+        }
+        return privateFile.absolutePath
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -88,7 +105,7 @@ class MainActivity : AppCompatActivity() {
             adapter = ArrayAdapter(
                 this@MainActivity,
                 android.R.layout.simple_spinner_dropdown_item,
-                listOf("cpu", "gpu", "npu")
+                SUPPORTED_BACKENDS
             )
         }
         runButton = Button(this).apply {
@@ -106,14 +123,21 @@ class MainActivity : AppCompatActivity() {
         setContentView(root)
 
         val defaultModel = intent.getStringExtra("model_path")
-            ?: File(getExternalFilesDir(null), "unlimited-svg-m7-mobile-4k-int4_b32.litertlm").absolutePath
+            ?: resolveDefaultFile("unlimited-svg-m7-mobile-4k-int4_b32.litertlm")
         val defaultImage = intent.getStringExtra("image_path")
-            ?: File(getExternalFilesDir(null), "play_icon.png").absolutePath
-        val reqBackend = intent.getStringExtra("backend") ?: "cpu"
-        val threads = intent.getIntExtra("threads", 6)
-        val maxNumTokens = intent.getIntExtra("max_num_tokens", 4096)
-        val maxOutTokens = intent.getIntExtra("max_output_tokens", (maxNumTokens - 1200).coerceAtLeast(512))
-        val repeat = intent.getIntExtra("repeat", 1)
+            ?: resolveDefaultFile("play_icon.png")
+        val reqBackend = (intent.getStringExtra("backend") ?: "cpu").trim().lowercase()
+        val spinnerIdx = SUPPORTED_BACKENDS.indexOf(reqBackend)
+        if (spinnerIdx >= 0) {
+            backendSpinner.setSelection(spinnerIdx)
+        }
+        val threads = intent.getIntExtra("threads", 6).coerceAtLeast(1)
+        val maxNumTokens = intent.getIntExtra("max_num_tokens", 4096).coerceAtLeast(512)
+        val maxOutTokens = intent.getIntExtra(
+            "max_output_tokens",
+            (maxNumTokens - 1200).coerceAtLeast(512)
+        ).coerceAtLeast(1)
+        val repeat = intent.getIntExtra("repeat", 1).coerceAtLeast(1)
         val autorun = intent.getBooleanExtra("autorun", false)
 
         appendLog(collectDeviceSummary())
@@ -124,14 +148,19 @@ class MainActivity : AppCompatActivity() {
             launchRun(defaultModel, defaultImage, be, threads, maxNumTokens, maxOutTokens, repeat)
         }
 
-        if (autorun) {
+        if (autorun && savedInstanceState == null) {
             launchRun(defaultModel, defaultImage, reqBackend, threads, maxNumTokens, maxOutTokens, repeat)
         }
     }
 
     override fun onDestroy() {
+        val job = activeJob
         scope.cancel()
-        engineDispatcher.close()
+        if (job != null) {
+            job.invokeOnCompletion { engineDispatcher.close() }
+        } else {
+            engineDispatcher.close()
+        }
         super.onDestroy()
     }
 
@@ -173,33 +202,94 @@ class MainActivity : AppCompatActivity() {
         return Pair(rssKb / 1024L, hwmKb / 1024L)
     }
 
-    /** Exact Unlimited-SVG 2048x2048 preprocessing: alpha on white + neutral gray (127,127,127) letterbox pad. */
+    /**
+     * Unlimited-SVG 2048x2048 preprocessing: EXIF orientation normalization -> high-quality aspect
+     * resize onto integer pixel bounds -> alpha composited on white -> neutral gray (127,127,127)
+     * letterbox pad.
+     */
     private fun preprocess2048(srcPath: String, dstFile: File): File {
-        val src = BitmapFactory.decodeFile(srcPath)
+        val raw = BitmapFactory.decodeFile(srcPath)
             ?: error("Failed to decode input image: $srcPath")
-        val out = Bitmap.createBitmap(IMAGE_SIZE, IMAGE_SIZE, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        canvas.drawColor(Color.rgb(127, 127, 127))
-        val scale = min(IMAGE_SIZE.toFloat() / src.width, IMAGE_SIZE.toFloat() / src.height)
-        val drawW = src.width * scale
-        val drawH = src.height * scale
-        val left = (IMAGE_SIZE - drawW) / 2f
-        val top = (IMAGE_SIZE - drawH) / 2f
-        val dstRect = RectF(left, top, left + drawW, top + drawH)
-        val whitePaint = Paint().apply { color = Color.WHITE }
-        canvas.drawRect(dstRect, whitePaint)
-        val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-        canvas.drawBitmap(src, null, dstRect, bmpPaint)
-        src.recycle()
-        FileOutputStream(dstFile).use { fos -> out.compress(Bitmap.CompressFormat.PNG, 100, fos) }
-        out.recycle()
-        return dstFile
+        var oriented: Bitmap? = null
+        var scaled: Bitmap? = null
+        var out: Bitmap? = null
+        try {
+            val orientation = runCatching {
+                ExifInterface(srcPath).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+            val matrix = Matrix()
+            when (orientation) {
+                ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+                ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+                ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.setScale(1f, -1f)
+                ExifInterface.ORIENTATION_TRANSPOSE -> {
+                    matrix.setRotate(90f)
+                    matrix.postScale(-1f, 1f)
+                }
+                ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+                ExifInterface.ORIENTATION_TRANSVERSE -> {
+                    matrix.setRotate(-90f)
+                    matrix.postScale(-1f, 1f)
+                }
+                ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(270f)
+            }
+
+            val src = if (!matrix.isIdentity) {
+                Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true).also {
+                    if (it !== raw) oriented = it
+                }
+            } else {
+                raw
+            }
+            src.setHasMipMap(true)
+
+            val scale = min(IMAGE_SIZE.toFloat() / src.width, IMAGE_SIZE.toFloat() / src.height)
+            val drawW = (src.width * scale).roundToInt().coerceIn(1, IMAGE_SIZE)
+            val drawH = (src.height * scale).roundToInt().coerceIn(1, IMAGE_SIZE)
+            val left = (IMAGE_SIZE - drawW) / 2
+            val top = (IMAGE_SIZE - drawH) / 2
+            val dstRect = Rect(left, top, left + drawW, top + drawH)
+
+            val drawBitmap = if (src.width != drawW || src.height != drawH) {
+                Bitmap.createScaledBitmap(src, drawW, drawH, true).also {
+                    it.setHasMipMap(true)
+                    if (it !== src) scaled = it
+                }
+            } else {
+                src
+            }
+
+            out = Bitmap.createBitmap(IMAGE_SIZE, IMAGE_SIZE, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            canvas.drawColor(Color.rgb(127, 127, 127))
+            val whitePaint = Paint().apply { color = Color.WHITE }
+            canvas.drawRect(dstRect, whitePaint)
+            val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+            canvas.drawBitmap(drawBitmap, null, dstRect, bmpPaint)
+
+            FileOutputStream(dstFile).use { fos ->
+                check(out.compress(Bitmap.CompressFormat.PNG, 100, fos)) {
+                    "Failed to encode prepared PNG: ${dstFile.absolutePath}"
+                }
+            }
+            return dstFile
+        } finally {
+            out?.recycle()
+            scaled?.recycle()
+            oriented?.recycle()
+            raw.recycle()
+        }
     }
 
     private fun isValidSvgXml(raw: String): Pair<Boolean, String?> {
-        val m = Regex("<svg\\b[\\s\\S]*?</svg>").find(raw) ?: return Pair(false, null)
+        // Greedy match from first <svg\b to last </svg> so nested <svg> elements parse intact.
+        val m = Regex("<svg\\b[\\s\\S]*</svg>", RegexOption.IGNORE_CASE).find(raw) ?: return Pair(false, null)
         val svg = m.value
-        if (svg.contains("<!DOCTYPE", ignoreCase = true) || svg.contains("<!ENTITY", ignoreCase = true)) {
+        if (Regex("<!\\s*(DOCTYPE|ENTITY)\\b", RegexOption.IGNORE_CASE).containsMatchIn(svg)) {
             return Pair(false, svg)
         }
         return try {
@@ -208,8 +298,9 @@ class MainActivity : AppCompatActivity() {
                 // Android's Expat DocumentBuilderFactory rejects Apache Xerces feature URIs
                 runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
             }
-            dbf.newDocumentBuilder().parse(InputSource(StringReader(svg)))
-            Pair(true, svg)
+            val doc = dbf.newDocumentBuilder().parse(InputSource(StringReader(svg)))
+            val rootTag = (doc.documentElement?.localName ?: doc.documentElement?.nodeName ?: "").lowercase()
+            Pair(rootTag == "svg", svg)
         } catch (_: Exception) {
             Pair(false, svg)
         }
@@ -224,23 +315,34 @@ class MainActivity : AppCompatActivity() {
         maxOutTokens: Int,
         repeat: Int,
     ) {
+        if (activeJob?.isActive == true) return
+        val normalizedBackend = backendName.trim().lowercase()
+        val safeLogTag = normalizedBackend.replace(Regex("[^a-z0-9_-]"), "_").ifEmpty { "unknown" }
+        val safeRepeat = repeat.coerceAtLeast(1)
+
         runButton.isEnabled = false
-        activeLogFile = File(filesDir, "bench_log_${backendName}.txt").apply {
+        activeLogFile = File(filesDir, "bench_log_${safeLogTag}.txt").apply {
             writeText("")
         }
-        scope.launch {
+        activeJob = scope.launch {
             try {
                 withContext(engineDispatcher) {
-                    val modelFile = File(modelPath)
-                    require(modelFile.exists()) { "Model file not found: $modelPath" }
-                    val prepFile = preprocess2048(imagePath, File(cacheDir, "prepared_2048.png"))
-                    val litertCache = File(cacheDir, "litert_cache_$backendName").apply { mkdirs() }
-
-                    val backend: Backend = when (backendName.lowercase()) {
+                    val backend: Backend = when (normalizedBackend) {
+                        "cpu" -> Backend.CPU(threadCount = threads)
                         "gpu" -> Backend.GPU()
                         "npu" -> Backend.NPU(applicationInfo.nativeLibraryDir)
-                        else -> Backend.CPU(threadCount = threads)
+                        else -> throw IllegalArgumentException(
+                            "Unsupported backend '$backendName' (expected one of: cpu, gpu, npu)"
+                        )
                     }
+
+                    val modelFile = File(modelPath)
+                    require(modelFile.exists()) { "Model file not found: $modelPath" }
+                    val imageFile = File(imagePath)
+                    require(imageFile.exists()) { "Image file not found: $imagePath" }
+
+                    val prepFile = preprocess2048(imageFile.absolutePath, File(cacheDir, "prepared_2048.png"))
+                    val litertCache = File(cacheDir, "litert_cache_$normalizedBackend").apply { mkdirs() }
 
                     ExperimentalFlags.enableBenchmark = true
 
@@ -254,7 +356,7 @@ class MainActivity : AppCompatActivity() {
                         cacheDir = litertCache.absolutePath,
                     )
 
-                    appendLog("--- Initializing Engine (backend=$backendName, ctx=$maxNumTokens) ---")
+                    appendLog("--- Initializing Engine (backend=$normalizedBackend, ctx=$maxNumTokens) ---")
                     val tInit0 = SystemClock.elapsedRealtime()
                     // Official LiteRT-LM Android mandate: never close() an Engine whose initialize() threw.
                     val engine = Engine(cfg)
@@ -262,9 +364,9 @@ class MainActivity : AppCompatActivity() {
                     try {
                         val initSec = (SystemClock.elapsedRealtime() - tInit0) / 1000.0
                         val (rssInit, hwmInit) = readProcVmMb()
-                        appendLog("ENGINE_INIT backend=$backendName init_s=${"%.3f".format(initSec)} VmRSS=${rssInit}MiB VmHWM=${hwmInit}MiB")
+                        appendLog("ENGINE_INIT backend=$normalizedBackend init_s=${"%.3f".format(initSec)} VmRSS=${rssInit}MiB VmHWM=${hwmInit}MiB")
 
-                        for (iter in 1..repeat) {
+                        for (iter in 1..safeRepeat) {
                             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
                             val thermBefore = if (Build.VERSION.SDK_INT >= 29) pm.currentThermalStatus else -1
 
@@ -287,7 +389,7 @@ class MainActivity : AppCompatActivity() {
                                         if (tFirst < 0) {
                                             tFirst = SystemClock.elapsedRealtime()
                                             val (r1, h1) = readProcVmMb()
-                                            appendLog("FIRST_TOKEN backend=$backendName iter=$iter/$repeat wall_ttft_s=${"%.3f".format((tFirst - tSend) / 1000.0)} VmRSS=${r1}MiB VmHWM=${h1}MiB")
+                                            appendLog("FIRST_TOKEN backend=$normalizedBackend iter=$iter/$safeRepeat wall_ttft_s=${"%.3f".format((tFirst - tSend) / 1000.0)} VmRSS=${r1}MiB VmHWM=${h1}MiB")
                                         }
                                         sb.append(piece)
                                         chunks++
@@ -310,30 +412,38 @@ class MainActivity : AppCompatActivity() {
 
                                 val raw = sb.toString()
                                 val (validXml, svg) = isValidSvgXml(raw)
-                                val outSvg = File(filesDir, "out_${backendName}_iter${iter}.svg")
-                                if (svg != null) outSvg.writeText(svg)
+                                val outSvg = File(filesDir, "out_${normalizedBackend}_iter${iter}.svg")
+                                val outRaw = File(filesDir, "out_${normalizedBackend}_iter${iter}.raw.txt")
+                                val savedPath = if (validXml && svg != null) {
+                                    outSvg.writeText(svg)
+                                    outSvg.absolutePath
+                                } else {
+                                    if (outSvg.exists()) outSvg.delete()
+                                    outRaw.writeText(raw)
+                                    outRaw.absolutePath
+                                }
 
                                 appendLog(
-                                    "RUN_RESULT backend=$backendName iter=$iter/$repeat " +
+                                    "RUN_RESULT backend=$normalizedBackend iter=$iter/$safeRepeat " +
                                     "wall_ttft_s=${"%.3f".format(wallTtft)} dec_ttft_s=${"%.3f".format(decTtft)} " +
                                     "vis_s=${"%.3f".format(visSec)} wall_total_s=${"%.3f".format(wallTotal)} " +
                                     "pre=${preTok}tok(${"%.1f".format(preTps)}t/s) " +
                                     "dec=${decTok}tok(${"%.2f".format(decTps)}t/s) approx_tps=${"%.2f".format(approxTps)} " +
-                                    "xml_valid=$validXml svg_chars=${svg?.length ?: 0} " +
+                                    "xml_valid=$validXml svg_chars=${if (validXml) (svg?.length ?: 0) else 0} " +
                                     "VmRSS=${rss}MiB VmHWM=${hwm}MiB thermal=${thermBefore}->${thermAfter} " +
-                                    "saved=${outSvg.absolutePath}"
+                                    "saved=$savedPath"
                                 )
                             } finally {
                                 conv.close()
                             }
                         }
-                        appendLog("BENCH_DONE backend=$backendName")
+                        appendLog("BENCH_DONE backend=$normalizedBackend")
                     } finally {
                         engine.close()
                     }
                 }
             } catch (t: Throwable) {
-                appendLog("RUN_ERROR backend=$backendName error=${t.javaClass.simpleName}: ${t.message}")
+                appendLog("RUN_ERROR backend=$normalizedBackend error=${t.javaClass.simpleName}: ${t.message}")
                 Log.e(TAG, "Benchmark failed", t)
             } finally {
                 runButton.isEnabled = true

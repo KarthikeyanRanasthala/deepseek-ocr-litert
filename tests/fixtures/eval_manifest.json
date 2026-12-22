@@ -12,10 +12,8 @@
   {
     "file": "unlimited_svg_logo.png",
     "category": "logo_text",
-    "expected_labels": [
-      "Unlimited",
-      "SVG"
-    ]
+    "expected_labels": [],
+    "notes": "Verbatim copy of baidu/Unlimited-SVG/assets/logo.png displaying Baidu / ERNIE rendered as vector curves (not 'Unlimited' or 'SVG' text); expected_labels is empty to avoid bogus '<svg>' substring false positives."
   },
   {
     "file": "gradient_badge.png",

@@ -14,41 +14,46 @@ tags:
   - sparse-moe
   - on-device
 base_model: baidu/Unlimited-SVG
+base_model_relation: quantized
+datasets:
+  - ernie-research/Unlimited-SVG-Bench
 ---
 
 # Unlimited-SVG for LiteRT-LM (Sparse Top-6 MoE + FP16 2048×2048 DeepEncoder, 4K / 8K / 16K / 32K)
 
-> **Draft Status:** Final local `v0.1.0` model card — **NOT published or uploaded** (awaiting explicit user approval).  
+> **Draft Status:** Final local `v0.1.0` model card — **NOT published or uploaded** (awaiting explicit user approval; insert public source repository URL here upon publication).  
 > **Base Model:** [`baidu/Unlimited-SVG`](https://huggingface.co/baidu/Unlimited-SVG) (`rev 63a509cb`, MIT License, Copyright (c) 2026 Baidu)  
-> **Verified Official Runtimes (Physical Hardware Only):** Unmodified `litert-lm==0.21.0` (MacBook Pro M4 Pro Metal GPU & CPU), `CLiteRTLM.xcframework v0.21.0` (physical iPhone 15 Metal GPU), `litertlm-android:0.21.0` (physical iQOO Z10R CPU & Mali-G615 OpenCL GPU; physical OnePlus Pad Lite CPU & Mali-G57 OpenCL GPU), and `@litert-lm/core@0.22.0-nightly.20261220` (Chrome WebGPU on M4 Pro) — **zero GPU→CPU fallback ops across all verified GPU targets**.
+> **Verified Official Runtimes (Physical Hardware Only):** Unmodified `litert-lm==0.21.0` (MacBook Pro M4 Pro Dawn WebGPU-over-Metal GPU & CPU), `CLiteRTLM.xcframework v0.21.0` (physical iPhone 15 native Metal GPU, single-fixture smoke), `litertlm-android:0.21.0` (physical iQOO Z10R CPU & Mali-G615 OpenCL GPU; physical OnePlus Pad Lite CPU & Mali-G57 OpenCL GPU — single-fixture smoke), and `@litert-lm/core@0.22.0-nightly.20261220` (Chrome WebGPU on M4 Pro). Primary compute graphs are **100% GPU-delegated** (`prefill_1060` 711/711, `decode` 684/684, `vision_encoder` 6,555/6,555 → `LITERT_CL` on Android Mali; 0 runtime CPU-fallback warnings on macOS/WebGPU; iPhone 15 verified via backend selection & cache serialization); the lightweight 4-node `vision_adapter` and `embedder` run on CPU XNNPACK inside `litert-lm` by design.
 
 ## Model Summary
 
-This release provides 100% standalone, clean-room `.litertlm` conversions of [`baidu/Unlimited-SVG`](https://huggingface.co/baidu/Unlimited-SVG) (3.34B total / 574M active parameters, DeepSeek-OCR VLM architecture) built directly from Baidu's published BF16 safetensors checkpoint — with **no dependency on third-party intermediate `.litertlm` artifacts**.
+This release provides standalone, direct-from-checkpoint `.litertlm` conversions of [`baidu/Unlimited-SVG`](https://huggingface.co/baidu/Unlimited-SVG) (3.34B total / 574M active parameters, DeepSeek-OCR VLM architecture) built directly from Baidu's published BF16 safetensors checkpoint — with **no dependency on third-party intermediate `.litertlm` artifacts**.
 
 Key capabilities:
 - **Native Sparse Top-6 MoE (`CUSTOM "moe"`):** Dispatches only the 6 active routed experts out of 64 per token (+ 2 fused shared experts, FP32 router & weighted reduction, exact unnormalized top-6 softmax `norm_topk_prob=False`, `SiLU` SwiGLU).
-- **Fused GPU SDPA & In-Place KV Cache (`odml.sdpa_transposed` + `odml.cache_update`):** Sustains **`198–224 tok/s`** GPU decode on Apple M4 Pro from 4K through 32K context (`~4.0K tok/s` prefill).
-- **Compact Standalone `841 MB` FP16 `2048 × 2048` DeepEncoder + GPU-Native Vision Adapter:** Preserves the original `2048 × 2048` resolution and all `1,057` vision embeddings while cutting vision weights **2.00×** (`1.68 GB → 841.25 MB`), cutting warm vision latency **`1.58×`** (`5.07 s → 3.20 s`), and capping mobile/browser active GPU buffers at **`<= 96.0 MiB`** (`< 128 MiB`).
-- **Complete 50-Image Official Benchmark Proven Up to 32K:** Achieves **`47/50 (94.0%)`** valid XML on `int4_b32` and **`49/50 (98.0%, 0 capped)`** on `int8_ch` across all 15 categories of `ernie-research/Unlimited-SVG-Bench` (`0` repetition loops, `0` GPU→CPU fallback).
+- **Fused GPU SDPA & In-Place KV Cache (`odml.sdpa_transposed` + `odml.cache_update`):** Sustains **`198–224 tok/s`** GPU decode on Apple M4 Pro from 4K through 32K context (`3,062–4,191 tok/s` prefill depending on context length).
+- **Compact Standalone `841.25 MB` FP16 `2048 × 2048` DeepEncoder + GPU-Native Vision Adapter:** Preserves the original `2048 × 2048` resolution and all `1,057` vision embeddings while cutting vision weights **2.00×** (`1,678.59 MB → 841.25 MB`), cutting warm vision latency **`1.58×`** (`5.07 s → 3.20 s`), and establishing a maximum estimated static active tensor size of **`96.0 MiB`** on mobile/browser presets (assuming fused `odml.sdpa_transposed` and FP16 vision activations; enforced `<= 96 MiB` in `tests/test_presets_and_buffers.py`).
+- **50-Image Stratified Subset Evaluation (`8K → 16K → 32K` Adaptive Escalation):** Achieves **`47/50 (94.0%)`** valid XML (`13.67/25` aligned PSNR) on `int4_b32` and **`49/50 (98.0%, 0 capped)`** (`14.72/25` aligned PSNR) on `int8_ch` across a 50-image (10%) stratified subset spanning all 15 categories of `ernie-research/Unlimited-SVG-Bench` under adaptive `8K → 16K → 32K` escalation on capped outputs (`0` repetition loops, `0` runtime GPU→CPU fallback warnings).
 - **Preserved Decoder Numerical Precision:** Enforces `prefer_activation_type: fp32` on the decoder while applying `prefer_activation_type: fp16` solely to the vision encoder.
 
 ---
 
 ## Recommended Artifacts & Selection Guide
 
-| Release File | Recommended Use Case | Context | Max GPU Buf | Disk Size | SHA-256 |
+| Release File | Recommended Role | Context | Max Est. Active Tensor* | Disk Size | SHA-256 |
 | :--- | :--- | :---: | :---: | ---: | :--- |
-| **`unlimited-svg-m5-16k-int4_b32.litertlm`** | **Desktop Default (16K — 86% valid all-50)** | 16,384 | 192 MiB | **2.888 GB** | `e25a2335f43c94a735706d6ca4c0639afecb2db42296297d00b931c35677824e` |
-| **`unlimited-svg-m5-32k-int4_b32.litertlm`** | **Desktop Ultra-Long (32K — 94% valid all-50)** | 32,768 | 192 MiB | **2.896 GB** | `bc762df0184157331032f21ded9e01c7df6b67e93508cafb3e5d89de0a5c2a4d` |
-| **`unlimited-svg-m5-32k-int8_ch.litertlm`** | **Desktop High-Precision (32K — 98% valid, 0/50 capped)** | 32,768 | 192 MiB | 3.813 GB | `9ab951c0ac9282d5c2585c416e34a4aa0fedc96c6ca1f3e77d98512f26a470da` |
-| **`unlimited-svg-m5-16k-int8_ch.litertlm`** | Desktop High-Precision (16K — 88% valid all-50) | 16,384 | 192 MiB | 3.805 GB | `7197a196d2886cfd5ed686d71bf33404d05faf8bf37296cddf1fa75347868bf8` |
-| **`unlimited-svg-m4-8k-int4_b32.litertlm`** | Desktop Compact (8K — icons/diagrams/wordart) | 8,192 | 192 MiB | 2.884 GB | `1cc94d0b70ae0b211fa8d83de006491f8094768a6824d4844b3f487df4684f79` |
-| **`unlimited-svg-m4-8k-int8_ch.litertlm`** | Desktop High-Precision (8K) | 8,192 | 192 MiB | 3.801 GB | `d9affd301d4ccb5818b2f5cfabba83e98992fa374bc08d06c7315db51770aa01` |
-| **`unlimited-svg-m7-mobile-4k-int4_b32.litertlm`** | **Mobile Default (Physical iPhone 15, iQOO Z10R, OnePlus Pad Lite)** | 4,096 | **96 MiB** | **2.734 GB** | `56f8a7fd931b4c1a65883968284689523f21434da6822408bf9ef88cc29dd032` |
-| **`unlimited-svg-m7-browser-8k-int4_b32.litertlm`** | **Browser WebGPU Default (8K, all-inline, 180–190 t/s)** | 8,192 | **96 MiB** | **2.736 GB** | `f09ebb118ecb033227aa4a793bf4873fd6b2c235a16fa69e39ba9db85615163f` |
-| **`unlimited-svg-m7-browser-4k-int4_b32.litertlm`** | Browser WebGPU Low-RAM (4K, 193 t/s, 9.99 GB peak) | 4,096 | **96 MiB** | **2.734 GB** | `7a54e1a06a7280733731215ce58bacef97e6f18ae0a3a7922ce2b34a9818ded4` |
-| **`unlimited-svg-m7-browser-4k-int4_b128.litertlm`** | Browser WebGPU Minimal-RAM (4K, 181 t/s, 9.05 GB peak) | 4,096 | **96 MiB** | **2.507 GB** | `1ebe9a1a915fd9d22ef09d0b3956e8c2aca21bc08dd7fb8c6177c0cafa15ded6` |
+| **`unlimited-svg-m5-16k-int4_b32.litertlm`** | **Desktop Default (General-Purpose, 16K)** | 16,384 | 192.0 MiB | **2.888 GB** | `e25a2335f43c94a735706d6ca4c0639afecb2db42296297d00b931c35677824e` |
+| **`unlimited-svg-m5-32k-int8_ch.litertlm`** | **Desktop Max Fidelity / Complex >16K Scenes (32K)** | 32,768 | 192.0 MiB | 3.813 GB | `9ab951c0ac9282d5c2585c416e34a4aa0fedc96c6ca1f3e77d98512f26a470da` |
+| **`unlimited-svg-m4-8k-int4_b32.litertlm`** | **Desktop Compact (<7K Diagrams/Icons, 8K)** | 8,192 | 192.0 MiB | 2.884 GB | `1cc94d0b70ae0b211fa8d83de006491f8094768a6824d4844b3f487df4684f79` |
+| **`unlimited-svg-m5-32k-int4_b32.litertlm`** | Desktop Compact Ultra-Long (32K, `int4_b32`) | 32,768 | 192.0 MiB | 2.896 GB | `bc762df0184157331032f21ded9e01c7df6b67e93508cafb3e5d89de0a5c2a4d` |
+| **`unlimited-svg-m5-16k-int8_ch.litertlm`** | Desktop High-Precision (16K, `int8_ch`) | 16,384 | 192.0 MiB | 3.805 GB | `7197a196d2886cfd5ed686d71bf33404d05faf8bf37296cddf1fa75347868bf8` |
+| **`unlimited-svg-m4-8k-int8_ch.litertlm`** | Desktop High-Precision (8K, `int8_ch`) | 8,192 | 192.0 MiB | 3.801 GB | `d9affd301d4ccb5818b2f5cfabba83e98992fa374bc08d06c7315db51770aa01` |
+| **`unlimited-svg-m7-mobile-4k-int4_b32.litertlm`** | **Mobile Default (4K — Physical iPhone 15, iQOO Z10R, OnePlus Pad Lite)** | 4,096 | **96.0 MiB** | **2.734 GB** | `56f8a7fd931b4c1a65883968284689523f21434da6822408bf9ef88cc29dd032` |
+| **`unlimited-svg-m7-browser-8k-int4_b32.litertlm`** | **Browser WebGPU Default (8K, all-inline, 180–190 approx. tok/s)** | 8,192 | **96.0 MiB** | **2.736 GB** | `f09ebb118ecb033227aa4a793bf4873fd6b2c235a16fa69e39ba9db85615163f` |
+| **`unlimited-svg-m7-browser-4k-int4_b32.litertlm`** | Browser WebGPU Low-RAM (4K, 193 approx. tok/s, 9.99 GiB Chrome) | 4,096 | **96.0 MiB** | **2.734 GB** | `7a54e1a06a7280733731215ce58bacef97e6f18ae0a3a7922ce2b34a9818ded4` |
+| **`unlimited-svg-m7-browser-4k-int4_b128.litertlm`** | Browser WebGPU Minimal-RAM (4K, 181 approx. tok/s, 9.05 GiB Chrome) | 4,096 | **96.0 MiB** | **2.507 GB** | `1ebe9a1a915fd9d22ef09d0b3956e8c2aca21bc08dd7fb8c6177c0cafa15ded6` |
+
+*\*Maximum estimated static active tensor size assuming fused `odml.sdpa_transposed` and FP16 vision activations (enforced `<= 96.0 MiB` on mobile/browser presets in `tests/test_presets_and_buffers.py`).*
 
 ---
 
@@ -78,17 +83,17 @@ def preprocess_unlimited_svg(image_path: str, out_png: str) -> str:
 with tempfile.TemporaryDirectory() as td:
     prep = preprocess_unlimited_svg("input.png", str(Path(td) / "prepared.png"))
     with lm.Engine(
-        "unlimited-svg-m4-8k-int4_b32.litertlm",
+        "unlimited-svg-m5-16k-int4_b32.litertlm",
         backend=lm.Backend.GPU(),
         vision_backend=lm.Backend.GPU(),
         max_num_images=1,
-        max_num_tokens=8192,            # Match profile: 8192, 16384, or 32768
-        cache_dir="./litert_cache",     # Persistent shader cache cuts warm init to ~0.11s
+        max_num_tokens=16384,           # Match profile: 4096, 8192, 16384, or 32768
+        cache_dir="./litert_cache",     # Persistent shader cache cuts warm init to ~0.11-0.15s
     ) as engine:
         msg = lm.Message.user(
             lm.Contents.of(lm.Content.ImageFile(prep), "<image_soft_token> SVG:")
         )
-        with engine.create_conversation(max_output_tokens=7000) as chat:
+        with engine.create_conversation(max_output_tokens=15000) as chat:
             svg = "".join(str(chunk) for chunk in chat.send_message_stream(msg))
 print(svg)
 ```
@@ -96,78 +101,85 @@ print(svg)
 > **CRITICAL — Do NOT override `activation_data_type` to `FLOAT16` on the decoder!**  
 > Globally overriding decoder activations to FP16 causes catastrophic repetition loops (`"1 1 1..."`, 0% valid SVGs). Each `.litertlm` already encodes safe per-section defaults (`prefer_activation_type: fp16` on `tf_lite_vision_encoder`, `prefer_activation_type: fp32` on `tf_lite_prefill_decode`).
 
-### Standalone CLI Example (Included in Repository)
+### Standalone CLI Example (Included in Conversion Repository)
 ```sh
 uv run python examples/generate_svg.py \
-  --model artifacts/unlimited-svg-m4-8k-int4_b32.litertlm \
+  --model artifacts/unlimited-svg-m5-16k-int4_b32.litertlm \
   --image tests/fixtures/play_icon.png \
+  --max-num-tokens 16384 --max-output-tokens 15000 \
   --out output.svg
 ```
+*(When omitted, `--max-num-tokens` is auto-detected from `.litertlm` metadata and `--max-output-tokens` defaults to `max_num_tokens - 1200`.)*
 
 ---
 
 ## Benchmarks (Apple MacBook Pro M4 Pro, 48 GB, macOS 27.3)
 
-### 1. Complete Official 50-Image `Unlimited-SVG-Bench` Evaluation (`8K → 16K → 32K`, All 15 Categories, MIT)
-Evaluated across **all 50 stratified MIT-licensed images spanning all 15 categories** of [`ernie-research/Unlimited-SVG-Bench`](https://huggingface.co/datasets/ernie-research/Unlimited-SVG-Bench) (`rev 7e733a76`, greedy decoding, `litert-lm==0.21.0` Metal GPU+GPU). **Failed and truncated outputs are included in every All-50 denominator (`0` repetition loops, `0` GPU→CPU fallback across all runs):**
+### 1. 50-Image Stratified Subset Evaluation (`8K → 16K → 32K` Adaptive Escalation)
+Evaluated on a **50-image stratified subset (10% of the 500-image [`ernie-research/Unlimited-SVG-Bench`](https://huggingface.co/datasets/ernie-research/Unlimited-SVG-Bench), `rev 7e733a76`, spanning all 15 categories; PSNR `/25` component + letterbox-aligned Chrome SSIM; not directly comparable to the full 500-image VQA+LPIPS+PSNR leaderboard)** using greedy decoding on `litert-lm==0.21.0` Dawn WebGPU-over-Metal GPU (`benchmarks/unlimited_svg_bench_50_manifest.json`, `scripts/fetch_bench_50.py`). `Up to 16K` and `Up to 32K` rows reflect an **adaptive `8K → 16K → 32K` retry policy on capped outputs** (not standalone 32K runs of all 50 images). Invalid outputs are scored `0` in all-50 denominators (`0` repetition loops, `0` runtime GPU→CPU fallback warnings):
 
-| Quant Family & Context Tier | Disk Size | Valid XML (All 50) | Capped | Rep / Fallback | Mean Out Tok | Mean Decode | **Mean SSIM (All 50)** | Mean SSIM (Valid) | **PSNR Score `/25` (All 50)** | Peak `phys_footprint` |
-| :--- | ---: | :---: | :---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `int4_b32` (8K only) | 2.884 GB | 20 / 50 (`40.0%`) | 29 | **0 / No** | 5,430 | 167.7 t/s | 0.2516 | 0.6291 | 4.06 | 4.31 GB |
-| `int4_b32` (Up to 16K) | 2.888 GB | **43 / 50 (`86.0%`)** | 5 | **0 / No** | 8,303 | 152.3 t/s | **0.4325** | 0.5029 | 5.22 | 5.79 GB |
-| **`int4_b32` (Up to 32K)** *(Default)* | 2.896 GB | **47 / 50 (`94.0%`)** | 1 | **0 / No** | 8,763 | **150.9 t/s** | **0.4514** | 0.4802 | 5.28 | 8.53 GB |
-| `int8_ch` (8K only) | 3.801 GB | 21 / 50 (`42.0%`) | 29 | **0 / No** | 5,382 | 162.1 t/s | 0.2625 | 0.6251 | 4.33 | 4.04 GB |
-| `int8_ch` (Up to 16K) | 3.805 GB | **44 / 50 (`88.0%`)** | 6 | **0 / No** | 7,868 | 150.0 t/s | **0.4502** | 0.5115 | 5.44 | 5.50 GB |
-| **`int8_ch` (Up to 32K)** *(High-Prec)* | 3.813 GB | **49 / 50 (`98.0%`)** | **0** | **0 / No** | 8,400 | **148.4 t/s** | **0.4827** | **0.4925** | **5.56** | **8.25 GB** |
+| Quant Family & Policy Tier | Context Mix (`8K/16K/32K`) | Valid XML (All 50) | Capped | Mean Out Tok | Mean Decode | Mean Wall (Final / All Attempts*) | **Aligned SSIM (All 50)** | Aligned SSIM (Valid) | **Aligned PSNR `/25` (All 50)** | Sampled `phys_footprint` |
+| :--- | :---: | :---: | :---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: |
+| `int4_b32` (8K only) | `50 / 0 / 0` | 20 / 50 (`40.0%`) | 29 | 5,430 | 167.7 t/s | `37.6 s` / `37.6 s` | 0.3259 | 0.8148 | 7.22 | 4.31 GiB |
+| `int4_b32` (Adaptive `8K→16K`) | `21 / 29 / 0` | **43 / 50 (`86.0%`)** | 5 | 8,303 | 152.3 t/s | `66.7 s` / `95.0 s` | **0.5655** | 0.6575 | **12.78** | 5.79 GiB |
+| **`int4_b32` (Adaptive `8K→16K→32K`)** | `21 / 24 / 5` | **47 / 50 (`94.0%`)** | 1 | 8,763 | **150.9 t/s** | `74.6 s` / `116.1 s` | **0.5920** | 0.6297 | **13.67** | 8.53 GiB |
+| `int8_ch` (8K only) | `50 / 0 / 0` | 21 / 50 (`42.0%`) | 29 | 5,382 | 162.1 t/s | `38.3 s` / `38.3 s` | 0.3397 | 0.8088 | 7.61 | 4.04 GiB |
+| `int8_ch` (Adaptive `8K→16K`) | `21 / 29 / 0` | **44 / 50 (`88.0%`)** | 6 | 7,868 | 150.0 t/s | `63.4 s` / `92.5 s` | **0.5881** | 0.6683 | **13.72** | 5.50 GiB |
+| **`int8_ch` (Adaptive `8K→16K→32K`)** | `21 / 23 / 6` | **49 / 50 (`98.0%`)** | **0** | 8,400 | **148.4 t/s** | `70.9 s` / `116.2 s` | **0.6285** | **0.6413** | **14.72**† | **8.25 GiB** |
 
-### 2. Genuinely Long >10K & >18K Output-Token 32K Context Validation (`ernie-research/Unlimited-SVG-Bench`)
-Measured in isolated subprocesses on unmodified `litert-lm==0.21.0` (Apple M4 Pro GPU+GPU, `0` CPU fallback):
+*\*`All Attempts` includes wall time on earlier capped 8K/16K attempts (`116.09 s/image` for `int4_b32`, `116.15 s/image` for `int8_ch`).*  
+*†For context only, Baidu reports `14.92/25` for the PSNR component of BF16 `Unlimited-SVG` on the full 500-image benchmark; our `14.72/25` is on a 10% (50-image) stratified subset.*
 
-| Benchmark Image | Profile | Output / Cap Tokens | Total Tokens | Avg Decode Speed | Windowed Speed (`2K → 10K → 18K`) | Strict XML Valid | Rendered SSIM / PSNR | Warm `phys_footprint` |
+### 2. Selected Long-Generation Demonstrations (>10K & >18K Output Tokens)
+Selected complex images from `ernie-research/Unlimited-SVG-Bench` executed in isolated subprocesses with fresh caches on unmodified `litert-lm==0.21.0` (Apple M4 Pro GPU, `0` runtime GPU→CPU fallback warnings):
+
+| Benchmark Image | Profile | Output / Cap Tokens | Total Tokens | Avg Decode Speed | Windowed Speed (`2K → ...`) | Strict XML Valid | Aligned SSIM / PSNR | Sampled `phys_footprint` |
 | :--- | :--- | :---: | ---: | ---: | :---: | :---: | :---: | ---: |
-| `scene-052.jpg` | `m4-8k-int4_b32` | `7,000 / 7,000` (**CAP**) | 8,060 | 145.6 tok/s | — | **No (truncated)** | — | 3.70 GB |
-| `scene-052.jpg` | `m5-16k-int4_b32` | **`10,188 / 15,000`** | **11,248** | **134.8 tok/s** | `188 → 106` t/s | **Yes** | `0.4046` / `16.0 dB` | 5.74 GB |
-| `scene-052.jpg` | `m5-32k-int4_b32` | **`10,188 / 30,000`** | **11,248** | **137.1 tok/s** | `190 → 109` t/s | **Yes** (exact match) | `0.4046` / `16.0 dB` | 8.02 GB |
-| `scene-052.jpg` | `m5-32k-int8_ch` | **`9,817 / 30,000`** | **10,877** | **134.1 tok/s** | `186 → 106` t/s | **Yes** | `0.4066` / `16.0 dB` | 8.25 GB |
-| `anime-083.jpg` | `m4-8k-int4_b32` | `7,000 / 7,000` (**CAP**) | 8,060 | 147.8 tok/s | — | **No (truncated)** | — | 3.70 GB |
-| `anime-083.jpg` | `m5-16k-int4_b32` | `15,000 / 15,000` (**CAP**) | 16,060 | 115.6 tok/s | — | **No (truncated)** | — | 5.14 GB |
-| `anime-083.jpg` | **`m5-32k-int4_b32`** | **`18,863 / 30,000`** | **19,923** | **104.4 tok/s** | **`190.1 → 107.0 → 74.1` t/s** | **Yes** (`0` rep) | `0.4316` / `12.6 dB` | **8.03 GB** (`+0.4 MB` drift!) |
-| `anime-083.jpg` | **`m5-32k-int8_ch`** | **`18,410 / 30,000`** | **19,470** | **103.7 tok/s** | **`185.2 → 105.7 → 73.3` t/s** | **Yes** (`0` rep) | `0.4270` / `12.4 dB` | **8.26 GB** |
+| `scene-052.jpg` | `m4-8k-int4_b32` | `7,000 / 7,000` (**CAP**) | 8,060 | 152.89 tok/s | `192.2 → 135.7` (`2K→6K`) | **No (truncated)** | — | 4.29 GiB |
+| `scene-052.jpg` | `m5-16k-int4_b32` | **`10,188 / 15,000`** | **11,248** | **134.76 tok/s** | `190.1 → 105.5` (`2K→10K`) | **Yes** | `0.4046` / `16.00 dB` | 5.74 GiB |
+| `scene-052.jpg` | `m5-32k-int4_b32` | **`10,188 / 30,000`** | **11,248** | **137.10 tok/s** | `197.1 → 106.0` (`2K→10K`) | **Yes** (exact match) | `0.4046` / `16.00 dB` | 8.02 GiB |
+| `scene-052.jpg` | `m5-32k-int8_ch` | **`9,817 / 30,000`** | **10,877** | **134.10 tok/s** | `185.8 → 115.2` (`2K→8K`) | **Yes** | `0.4066` / **`16.35 dB`** | 8.25 GiB |
+| `anime-083.jpg` | `m4-8k-int4_b32` | `7,000 / 7,000` (**CAP**) | 8,060 | 154.95 tok/s | `194.0 → 138.7` (`2K→6K`) | **No (truncated)** | — | 4.29 GiB |
+| `anime-083.jpg` | `m5-16k-int4_b32` | `15,000 / 15,000` (**CAP**) | 16,060 | 116.89 tok/s | `193.8 → 107.4 → 87.4` (`2K→10K→14K`) | **No (truncated)** | — | 5.73 GiB |
+| `anime-083.jpg` | **`m5-32k-int4_b32`** | **`18,863 / 30,000`** | **19,923** | **104.36 tok/s** | **`190.1 → 107.0 → 74.1`** (`2K→10K→18K`) | **Yes** (`0` rep) | **`0.4137` / `15.30 dB`** *(legacy `0.2845 / 7.71`)* | **8.03 GiB** (`+0.4 MiB` drift) |
+| `anime-083.jpg` | **`m5-32k-int8_ch`** | **`18,410 / 30,000`** | **19,470** | **103.70 tok/s** | **`185.2 → 104.6 → 73.3`** (`2K→10K→18K`) | **Yes** (`0` rep) | **`0.3837` / `14.00 dB`** *(legacy `0.2751 / 7.61`)* | **8.26 GiB** |
 
-### 3. Head-to-Head vs MLX & Chrome WebGPU ONNX (Same M4 Pro, Same 5 Fixtures)
+### 3. Head-to-Head vs MLX & Chrome WebGPU ONNX (Same M4 Pro, Same 5 Fixtures, Aligned Visual Scoring)
 
-| Engine & Precision | Disk Size | Cold Init | Warm Wall TTFT | Warm Decode (`play_icon` / `logo`) | Warm `logo` Wall | Unified `phys_footprint` | Strict XML | Mean 5-Fix SSIM |
+| Engine & Precision | Disk Size | Cold Init | Warm Wall TTFT | Warm Decode (`play_icon` / `logo`) | Warm `logo` Wall | Sampled `phys_footprint` | Strict XML | Aligned 5-Fix Mean SSIM |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: |
-| **LiteRT-LM M4 `int4_b32`** (Native Metal GPU) | **2.884 GB** | 1.07 s | 3.47 s | **209.6 / 192.6 tok/s** | 14.38 s | **3.70 GB** | **5 / 5** | **0.8268** |
-| **LiteRT-LM M4 `int8_ch`** (Native Metal GPU) | 3.801 GB | 3.28 s | 3.47 s | 202.8 / 189.4 tok/s | 13.37 s | **3.71 GB** | **5 / 5** | 0.8200 |
-| **MLX Q8** (`unlimited-svg-mlx` + `GreedyHead`) | 3.557 GB | 0.35 s | **1.72 s** | **289.5 / 268.6 tok/s** | **8.43 s** | 4.62–4.85 GB | **5 / 5** | **0.8271** |
-| **MLX BF16** (`baidu/Unlimited-SVG` native) | 6.673 GB | 0.48 s | **1.65 s** | 194.6 / 187.6 tok/s | 11.7 s | 7.25–7.45 GB | **5 / 5** | 0.8203 |
-| **Chrome WebGPU ONNX** (`linoyts` `q4f16`) | **2.503 GB** | 2.32 s | 3.45–3.54 s | 83.8 / 75.7 tok/s | 27.14 s | 8.24 GB (7 procs) | 4 / 5 | 0.8238 |
-| **Chrome WebGPU LiteRT-LM** (`@litert-lm/core@0.22.0-nightly`, all-inline `int4_b32` probe) | 2.884 GB | 7.74 s | 4.24 s | **183.1 / 169.9 tok/s** | **15.31 s** | 11.60 GB (7 procs) | **2 / 2** | **0.9943** (`play`) / `0.5839` (`logo`) |
-| Community LiteRT CPU (`mlboydaisuke` 10t) | 3.459 GB | 0.78 s | 10.03 s | 28.1 / 26.7 tok/s | 79.32 s | 10.86 GB (RSS) | — | — |
+| **LiteRT-LM M4 `int4_b32`** (Native Dawn/Metal GPU) | **2.884 GB** | 1.07 s | 3.47 s | **209.6 / 192.6 tok/s** | 14.38 s | **3.71 GiB** | **5 / 5** | **0.9485** (`26.33 dB`) |
+| **LiteRT-LM M4 `int8_ch`** (Native Dawn/Metal GPU) | 3.801 GB | 3.28 s | 3.47 s | **202.8 / 189.4 tok/s** | 13.37 s | **3.72 GiB** | **5 / 5** | 0.9354 (`24.05 dB`) |
+| **MLX Q8** (`unlimited-svg-mlx` + `GreedyHead`) | 3.557 GB | **0.35 s** | **1.72 s** | **289.5 / 268.6 tok/s** | **8.43 s** | 4.62–4.85 GiB | **5 / 5** | **0.9493** (`26.86 dB`) |
+| **MLX BF16** (`baidu/Unlimited-SVG` native) | 6.673 GB | 0.48 s | **1.65 s** | 194.6 / 187.6 tok/s | 11.7 s | 7.25–7.45 GiB | **5 / 5** | 0.9430 (`24.09 dB`) |
+| **Chrome WebGPU ONNX** (`linoyts` `q4f16`) | **2.503 GB** | 2.32 s | 3.45–3.54 s | 83.8 / 75.7 tok/s | 27.14 s | 8.24 GiB (7 procs) | 4 / 5* | **0.7675** all-5 (`0.9593` valid 4/5)* |
+| **Chrome WebGPU LiteRT-LM** (`m7-browser-8k/4k-int4_b32`, `@litert-lm/core@0.22.0-nightly`) | 2.734–2.736 GB | 8.53 s | 4.25–4.42 s | **179.9–193.1 approx. tok/s** (`play_icon`) | 15.31 s (M6 `b32`) | 9.99–10.67 GiB (7 procs) | **Yes** | **0.9919** (`play_icon`) |
+| Community LiteRT CPU (`mlboydaisuke` 10t) | 3.459 GB | 0.78 s | 10.03 s | 28.1 / 26.7 tok/s | 79.32 s | 10.86 GiB (RSS) | — | — |
+
+*\*ONNX `q4f16` emitted an invalid XML mismatched tag on `flowchart_diagram.png` (line 41, col 8; aligned strict text recall `0.0%`). Both valid-only 4/5 (`0.9593`) and invalid-scored-zero all-5 (`0.7675`) are reported transparently.*
 
 ---
 
 ## Verified Physical Hardware Compatibility Matrix
 
-*Lists strictly physically tested devices, runtimes, and backends with zero silent CPU fallback. Emulators, simulators, and MediaTek NPU (silent CPU fallback) are excluded.*
+*Lists strictly physically tested devices, runtimes, and backends. All mobile rows (iPhone 15, iQOO Z10R, OnePlus Pad Lite) are **single-fixture (`play_icon.png`) physical smoke tests** (not yet tested on complex multi-thousand-token SVGs on phones). Emulators, simulators, and MediaTek NPU (silent CPU fallback) are excluded.*
 
-| Physical Device | Official Runtime | Recommended Profile | Verified Backends | Measured Performance (`play_icon`) |
+| Physical Device | Official Runtime | Recommended Profile | Verified Backends | Measured Performance (`play_icon`) & Disclosures |
 | :--- | :--- | :--- | :--- | :--- |
-| **MacBook Pro M4 Pro** (48 GB, macOS 27.3) | `litert-lm==0.21.0` | `m5-16k-int4_b32` / `m5-32k-int8_ch` | **Metal GPU** (0 fallback) · CPU | **198–224 tok/s** GPU (`3.24–8.53 GB` `phys`) · `73–84 tok/s` CPU |
-| **Chrome WebGPU on M4 Pro** (macOS 27.3) | `@litert-lm/core@0.22.0-nightly.20261220` | `m7-browser-8k-int4_b32` / `4k` | **WebGPU** (0 fallback) | **179.9–193.1 tok/s** (`9.05–10.67 GB` Chrome peak, `SSIM = 0.9919`) |
-| **iPhone 15** (A16 Bionic, 5.55 GiB RAM, iOS 27.3) | `CLiteRTLM.xcframework v0.21.0` | `m7-mobile-4k-int4_b32` (`<=96 MiB` buf) | **Metal GPU** (`residency=false`, 0 fallback) | **323.6 / 271.4 tok/s** prefill · **11.63 / 4.06 tok/s** decode · `2,327 MiB` `phys` (`SSIM = 0.9935`, 2/2 repeated) |
-| **iQOO Z10R** (Dimensity 7400 / Mali-G615 MC2, 8 GB, Android 16) | `litertlm-android:0.21.0` | `m7-mobile-4k-int4_b32` (`<=96 MiB` buf) | **Mali-G615 OpenCL GPU** (0 fallback) · **CPU (4t)** | GPU: `79.7 s` warm vision, **`243.6 tok/s`** prefill, **`12.58 tok/s`** decode (`4.47 GiB` GPU, `SSIM = 0.9845`); CPU: **`13.69 tok/s`** (`SSIM = 0.9921`) |
-| **OnePlus Pad Lite** (Helio G100 / Mali-G57 MC2, 8 GB, Android 16) | `litertlm-android:0.21.0` | `m7-mobile-4k-int4_b32` (`<=96 MiB` buf) | **Mali-G57 OpenCL GPU** (0 fallback) · **CPU (6t)** | GPU: `181.1 s` vision, **`76.4 tok/s`** prefill, **`8.33 tok/s`** decode (`4.39 GiB` GPU, `SSIM = 0.9912`); CPU: **`8.34 tok/s`** (`SSIM = 0.9921`) |
+| **MacBook Pro M4 Pro** (48 GB, macOS 27.3) | `litert-lm==0.21.0` (Dawn WebGPU-over-Metal) | `m5-16k-int4_b32` (default) / `m5-32k-int8_ch` (max fidelity) / `m4-8k-int4_b32` (compact) | **GPU** · CPU | `m4-8k`: `202.8–209.6 t/s`, prefill `3,993–3,997 t/s`, `3.71 GiB`; `m5-16k`: `199.9–203.6 t/s`, prefill `3,679–3,738 t/s`, `5.14–5.79 GiB`; `m5-32k`: `198.1–205.8 t/s`, prefill `3,062–3,183 t/s`, `8.01–8.53 GiB`; `m7-4k`: `202.4–224.1 t/s` GPU (`73.4 t/s` CPU, `3.24–3.27 GiB`) |
+| **Chrome WebGPU on M4 Pro** (macOS 27.3) | `@litert-lm/core@0.22.0-nightly.20261220` | `m7-browser-8k-int4_b32` / `4k` | **WebGPU** | `179.9–193.1 approx. tok/s (chunks/s)`, `9.99–10.67 GiB` (`int4_b32`) / `9.05 GiB` (`int4_b128`) across 7 Chrome procs, `SSIM = 0.9919` |
+| **iPhone 15** (A16 Bionic, 5.55 GiB RAM, `4,086 MiB` headroom, iOS 27.3) | `CLiteRTLM.xcframework v0.21.0` | `m7-mobile-4k-int4_b32` (`<=96.0 MiB` static est.) | **Native Metal GPU** (`residency=false`, warm cache) | **Single-fixture smoke (2/2 warm-cache pass):** `323.6 / 271.4 tok/s` prefill · `11.63 → 4.06 tok/s` decode (−65% iter 2, wall `54.65 → 103.80 s`, vision `~33.1 → ~47.4 s`) · `2,327–2,328 MiB` post-conv `phys_footprint` (`1,768 MiB` remaining headroom) · byte-identical `SSIM = 0.9935`. Initial cold launch under default residency hit jetsam (`SIGKILL 9`); cold launch with `residency=false` not yet re-tested. |
+| **iQOO Z10R** (Dimensity 7400 / Mali-G615 MC2, 7.27 GiB RAM, Android 16) | `litertlm-android:0.21.0` | `m7-mobile-4k-int4_b32` (`<=96.0 MiB` static est.) | **Mali-G615 OpenCL GPU** · **CPU (4t)** | **Single-fixture smoke:** GPU (`711/711` + `684/684` + `6,555/6,555` → `LITERT_CL`): `86.6 / 84.3 / 79.7 s` vision, `236.9 / 243.6 / 242.8 tok/s` prefill (`4.6×` CPU **prefill-only**), `11.60 / 12.58 / 12.26 tok/s` decode, `4.47 GiB` `dumpsys gpu` & `2.24 GiB` host `VmHWM` (non-additive), SSIM `0.9052 / 0.9845 / 0.9575`, die peak `70.9°C` (`SOC` `58.2°C`). CPU 4t: **`13.28 / 13.69 tok/s`** decode (beats Mali-G615 GPU), byte-identical `SSIM = 0.9921`. |
+| **OnePlus Pad Lite** (Helio G100 / Mali-G57 MC2, 7.50 GiB RAM, Android 16) | `litertlm-android:0.21.0` | `m7-mobile-4k-int4_b32` (`<=96.0 MiB` static est.) | **Mali-G57 OpenCL GPU** · **CPU (6t)** | **Single-fixture smoke:** GPU (`711/711` + `684/684` + `6,555/6,555` → `LITERT_CL`): `184.8 / 181.1 s` vision, `75.4 / 76.4 tok/s` prefill (`1.8×` CPU **prefill-only**), `8.33 / 8.28 tok/s` decode, `4.39 GiB` `dumpsys gpu` & `2.37 GiB` host `VmHWM` (non-additive), SSIM `0.9109 / 0.9912`. CPU 6t: `8.29 / 8.34 tok/s`, byte-identical `SSIM = 0.9921`. Earlier APK logged `device_xml_valid=false` (Expat bug); `offline_xml_valid=true` (`xmllint`). |
 
 ---
 
 ## Reproducing From Baidu's Checkpoint
 
-Every preset is 100% reproducible directly from `baidu/Unlimited-SVG` in a clean virtual environment (`uv sync --locked --no-dev`, zero TensorFlow, zero third-party `.litertlm` dependencies):
+Every preset is reproducible directly from `baidu/Unlimited-SVG` in a clean virtual environment (`mise install && uv sync --locked --no-dev`, zero TensorFlow, zero third-party `.litertlm` dependencies; pass `--source-date-epoch <unix_ts>` for whole-file determinism):
 
 ```sh
-# Desktop (8K / 16K / 32K), Browser (all-inline, <=96 MiB), or Mobile (4K, <=96 MiB)
+# Desktop (8K / 16K / 32K), Browser (all-inline, <=96.0 MiB), or Mobile (4K, <=96.0 MiB)
 uv run python scripts/build_unlimited_svg.py --preset desktop --moe-quant int4_b32 --max-seq-len 16384 --out artifacts/unlimited-svg-m5-16k-int4_b32.litertlm
 uv run python scripts/build_unlimited_svg.py --preset browser --out artifacts/unlimited-svg-m7-browser-8k-int4_b32.litertlm
 uv run python scripts/build_unlimited_svg.py --preset mobile  --out artifacts/unlimited-svg-m7-mobile-4k-int4_b32.litertlm
@@ -177,6 +189,33 @@ uv run python scripts/build_unlimited_svg.py --preset mobile  --out artifacts/un
 
 ## Licensing & Attribution
 
-- **Model Weights & Upstream Architecture:** MIT License — [`baidu/Unlimited-SVG`](https://huggingface.co/baidu/Unlimited-SVG) (Copyright (c) 2026 Baidu) and [`deepseek-ai/DeepSeek-OCR`](https://huggingface.co/deepseek-ai/DeepSeek-OCR) (Copyright (c) DeepSeek).
-- **Benchmark Dataset:** MIT License — [`ernie-research/Unlimited-SVG-Bench`](https://huggingface.co/datasets/ernie-research/Unlimited-SVG-Bench) (Copyright (c) 2026 Baidu, arXiv:2612.24780).
-- **Conversion & Verification Toolchain:** Apache License 2.0.
+- **Model Weights & Upstream Architecture:** MIT License — [`baidu/Unlimited-SVG`](https://huggingface.co/baidu/Unlimited-SVG) (`Copyright (c) 2026 Baidu`) and [`deepseek-ai/DeepSeek-OCR`](https://huggingface.co/deepseek-ai/DeepSeek-OCR) (`Copyright (c) DeepSeek`).
+- **Benchmark Dataset:** MIT License — [`ernie-research/Unlimited-SVG-Bench`](https://huggingface.co/datasets/ernie-research/Unlimited-SVG-Bench) (`Copyright (c) 2026 Baidu`, arXiv:2612.24780).
+- **Conversion & Verification Toolchain:** Apache License 2.0 (see conversion repository `LICENSE` and `THIRD_PARTY_NOTICES.md`; repository URL will be linked here upon external publication).
+
+### MIT License Notice (Required for Derived Model Weights)
+
+```text
+MIT License
+
+Copyright (c) 2026 Baidu
+Copyright (c) 2023 DeepSeek
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

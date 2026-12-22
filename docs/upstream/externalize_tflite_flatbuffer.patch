@@ -1,37 +1,197 @@
 --- a/litert/tools/externalize_tflite_flatbuffer.py
 +++ b/litert/tools/externalize_tflite_flatbuffer.py
-@@ -257,11 +257,17 @@ def _shareable_weight_tensor_indices(
+@@ -61,6 +61,11 @@
+ # 2 GiB limit and avoids the slow element-wise Python packing of large
+ # payloads.
+ _MAX_INLINE_BUFFER_BYTES = 1 << 30
++# Default upper bound (64 MiB) for keeping non-FC-tied FLOAT32 EMBEDDING_LOOKUP
++# tables (e.g. RoPE tables) inline when `externalize_float_embedding_lookup` is
++# False. Larger float token embedding tables stay externalized so CPU embedders
++# do not hit the 2 GiB FlatBuffer limit or break `redirect_external_weights`.
++_DEFAULT_MAX_INLINE_FLOAT_EMBEDDING_BYTES = 64 * 1024 * 1024
+ 
+ 
+ def _enum_value(enum_obj, name: str) -> int:
+@@ -251,8 +256,23 @@
+   return bias_tensors
+ 
+ 
++def _float32_tensor_nbytes(model, tensor) -> int:
++  """Returns the byte size of a FLOAT32 tensor from its buffer or shape."""
++  buffer_idx = int(tensor.buffer)
++  if 0 < buffer_idx < len(model.buffers or []):
++    data = _buffer_bytes(model.buffers[buffer_idx])
++    if data is not None:
++      return len(data)
++  return _tensor_element_count(tensor) * 4
++
++
+ def _shareable_weight_tensor_indices(
+-    model, externalize_moe_weights: bool = False
++    model,
++    externalize_moe_weights: bool = False,
++    externalize_float_embedding_lookup: bool = False,
++    max_inline_float_embedding_bytes: int = (
++        _DEFAULT_MAX_INLINE_FLOAT_EMBEDDING_BYTES
++    ),
+ ) -> set[tuple[int, int]]:
+   """Returns `(subgraph_index, tensor_index)` pairs of externalizable weights.
+ 
+@@ -260,20 +280,37 @@
+     model: The `schema.ModelT` to inspect.
+     externalize_moe_weights: Whether to include the quantized expert weights and
+       block scales of CUSTOM "moe" ops. See `externalize`.
++    externalize_float_embedding_lookup: Whether to externalize small,
++      non-FULLY_CONNECTED-tied FLOAT32 EMBEDDING_LOOKUP tables. When False,
++      unshared FLOAT32 EMBEDDING_LOOKUP tables up to
++      `max_inline_float_embedding_bytes` stay inline for GPU compatibility
++      (e.g. FP32 RoPE tables), while quantized (INT2/INT4/INT8) tables,
++      tensors tied to a FULLY_CONNECTED weight (e.g. tied lm_head), and large
++      float tables (> `max_inline_float_embedding_bytes`, e.g. CPU token
++      embedders) still externalize.
++    max_inline_float_embedding_bytes: Maximum byte size of an unshared FLOAT32
++      EMBEDDING_LOOKUP weight table kept inline when
++      `externalize_float_embedding_lookup` is False.
    """
    depthwise_conv = _enum_value(schema.BuiltinOperator, "DEPTHWISE_CONV_2D")
 +  embedding_lookup = _enum_value(schema.BuiltinOperator, "EMBEDDING_LOOKUP")
++  fully_connected = _enum_value(schema.BuiltinOperator, "FULLY_CONNECTED")
    custom_op = _enum_value(schema.BuiltinOperator, "CUSTOM")
    stablehlo_composite = _enum_value(
        schema.BuiltinOperator, "STABLEHLO_COMPOSITE"
    )
-+  quantized_embedding_types = {
-+      _enum_value(schema.TensorType, "INT2"),
-+      _enum_value(schema.TensorType, "INT4"),
-+      _enum_value(schema.TensorType, "INT8"),
-+  }
++  float32_type = _enum_value(schema.TensorType, "FLOAT32")
    weight_ops = {
 -      _enum_value(schema.BuiltinOperator, "EMBEDDING_LOOKUP"),
+-      _enum_value(schema.BuiltinOperator, "FULLY_CONNECTED"),
 +      embedding_lookup,
-       _enum_value(schema.BuiltinOperator, "FULLY_CONNECTED"),
++      fully_connected,
        _enum_value(schema.BuiltinOperator, "CONV_2D"),
        depthwise_conv,
-@@ -279,6 +285,15 @@ def _shareable_weight_tensor_indices(
-             # The GPU parser transposes these weights on the CPU. Keep them
-             # inline even if another supported operator shares the tensor.
-             inline_weight_tensors.add((sg_idx, weight_idx))
+   }
+   weight_tensors: set[tuple[int, int]] = set()
+   inline_weight_tensors: set[tuple[int, int]] = set()
++  fc_weight_tensors: set[tuple[int, int]] = set()
++  fc_weight_buffers: set[int] = set()
++  float32_embedding_candidates: set[tuple[int, int]] = set()
+   for sg_idx, subgraph in enumerate(model.subgraphs or []):
+     for op in subgraph.operators or []:
+       if op.inputs is None or len(op.inputs) <= 1:
+@@ -284,7 +321,15 @@
+         weight_idx = int(op.inputs[1])
+         if weight_idx >= 0:
+           weight_tensors.add((sg_idx, weight_idx))
+-          if builtin_code == depthwise_conv and getattr(
++          if builtin_code == fully_connected:
++            fc_weight_tensors.add((sg_idx, weight_idx))
++            buf_idx = int(subgraph.tensors[weight_idx].buffer)
++            if buf_idx > 0:
++              fc_weight_buffers.add(buf_idx)
 +          elif builtin_code == embedding_lookup:
-+            weight_tensor = subgraph.tensors[weight_idx]
-+            if int(weight_tensor.type) not in quantized_embedding_types:
-+              # ML Drift GPU's EMBEDDING_LOOKUP parser and IR converter only
-+              # support external/shared weights for quantized (INT2/INT4/INT8)
-+              # tables; externalized FLOAT32 weights either fail GPU delegation
-+              # or abort in ConvertEmbeddingLookup (see LiteRT #13133). Keep
-+              # non-quantized lookup tables (e.g. FP32 RoPE tables) inline.
-+              inline_weight_tensors.add((sg_idx, weight_idx))
-       elif builtin_code == stablehlo_composite:
-         comp_name = getattr(op.builtinOptions2, "name", None)
-         if isinstance(comp_name, bytes):
++            if int(subgraph.tensors[weight_idx].type) == float32_type:
++              float32_embedding_candidates.add((sg_idx, weight_idx))
++          elif builtin_code == depthwise_conv and getattr(
+               op.builtinOptions, "depthMultiplier", None
+           ) != 1:
+             # The GPU parser transposes these weights on the CPU. Keep them
+@@ -332,6 +377,25 @@
+           weight_idx = int(input_idx)
+           if weight_idx >= 0:
+             inline_weight_tensors.add((sg_idx, weight_idx))
++  if not externalize_float_embedding_lookup:
++    # ML Drift GPU EMBEDDING_LOOKUP only accepts external/shared weights for
++    # quantized (INT2/INT4/INT8) tables; externalized FLOAT32 weights either
++    # fail GPU delegation or abort in ConvertEmbeddingLookup (LiteRT #13133).
++    # Keep small, non-FC-tied FLOAT32 lookup tables (e.g. FP32 RoPE tables)
++    # inline while continuing to externalize tied FC weights and large float
++    # embedders (> max_inline_float_embedding_bytes).
++    for sg_idx, weight_idx in float32_embedding_candidates:
++      weight_tensor = model.subgraphs[sg_idx].tensors[weight_idx]
++      buf_idx = int(weight_tensor.buffer)
++      is_tied_to_fc = (sg_idx, weight_idx) in fc_weight_tensors or (
++          buf_idx > 0 and buf_idx in fc_weight_buffers
++      )
++      if (
++          not is_tied_to_fc
++          and _float32_tensor_nbytes(model, weight_tensor)
++          <= max_inline_float_embedding_bytes
++      ):
++        inline_weight_tensors.add((sg_idx, weight_idx))
+   return weight_tensors - inline_weight_tensors
+ 
+ 
+@@ -489,6 +553,10 @@
+     num_elements_threshold: int,
+     existing_weights: pathlib.Path | None = None,
+     externalize_moe_weights: bool = False,
++    externalize_float_embedding_lookup: bool = False,
++    max_inline_float_embedding_bytes: int = (
++        _DEFAULT_MAX_INLINE_FLOAT_EMBEDDING_BYTES
++    ),
+ ) -> None:
+   """Externalizes eligible weight buffers of `input_model` into `output_dir`.
+ 
+@@ -505,6 +573,14 @@
+       `RestoreExternalWeightsForCpu()` (e.g. GPU-only compilation), the
+       externalized tensors are not constant and the ML Drift GPU "moe" parser
+       rejects the op.
++    externalize_float_embedding_lookup: Whether to also externalize small,
++      non-FULLY_CONNECTED-tied FLOAT32 EMBEDDING_LOOKUP weight tables (e.g.
++      RoPE tables). Defaults to False so GPU-targeted graphs keep small FP32
++      lookup tables inline while quantized tables, FC-tied tables, and float
++      tables larger than `max_inline_float_embedding_bytes` still externalize.
++    max_inline_float_embedding_bytes: Maximum byte size of an unshared FLOAT32
++      EMBEDDING_LOOKUP weight table kept inline when
++      `externalize_float_embedding_lookup` is False (default 64 MiB).
+   """
+   # TODO(b/585390762): Enable `externalize_moe_weights` by default once the ML
+   # Drift "moe" parsers (`MoeExpertsOperationParser::IsSupported` and
+@@ -527,7 +603,10 @@
+   group_idx = None
+   bias_tensors = _bias_tensor_indices(model)
+   shareable_weight_tensors = _shareable_weight_tensor_indices(
+-      model, externalize_moe_weights
++      model,
++      externalize_moe_weights=externalize_moe_weights,
++      externalize_float_embedding_lookup=externalize_float_embedding_lookup,
++      max_inline_float_embedding_bytes=max_inline_float_embedding_bytes,
+   )
+   input_tensors = _subgraph_input_indices(model)
+   externalized_tensors: set[tuple[int, int]] = set()
+@@ -835,6 +914,25 @@
+           " accept externalized moe inputs yet."
+       ),
+   )
++  parser.add_argument(
++      "--externalize_float_embedding_lookup",
++      action="store_true",
++      help=(
++          "Also externalize small, non-FULLY_CONNECTED-tied FLOAT32"
++          " EMBEDDING_LOOKUP tables (e.g. RoPE tables). CPU-only when"
++          " ML Drift GPU does not accept external FLOAT32 lookup weights."
++      ),
++  )
++  parser.add_argument(
++      "--max_inline_float_embedding_bytes",
++      type=int,
++      default=_DEFAULT_MAX_INLINE_FLOAT_EMBEDDING_BYTES,
++      help=(
++          "Maximum byte size of an unshared FLOAT32 EMBEDDING_LOOKUP weight"
++          " table kept inline when --externalize_float_embedding_lookup is not"
++          " set (default: 64 MiB)."
++      ),
++  )
+   args = parser.parse_args()
+   logging.basicConfig(level=logging.INFO, format="%(message)s")
+   externalize(
+@@ -843,6 +941,10 @@
+       group_name=args.group_name,
+       num_elements_threshold=args.num_elements_threshold,
+       externalize_moe_weights=args.externalize_moe_weights,
++      externalize_float_embedding_lookup=(
++          args.externalize_float_embedding_lookup
++      ),
++      max_inline_float_embedding_bytes=args.max_inline_float_embedding_bytes,
+   )
+ 
+ 

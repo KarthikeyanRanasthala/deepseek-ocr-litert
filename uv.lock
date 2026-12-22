@@ -239,8 +239,12 @@ name = "deepseek-ocr-litert"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "ai-edge-litert" },
     { name = "einops" },
+    { name = "flatbuffers" },
     { name = "litert-lm" },
+    { name = "litert-lm-builder" },
+    { name = "litert-quantizer" },
     { name = "litert-torch" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -258,8 +262,12 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "ai-edge-litert", specifier = "==2.4.1" },
     { name = "einops", specifier = ">=0.8.0" },
+    { name = "flatbuffers", specifier = ">=26.12.11" },
     { name = "litert-lm", specifier = "==0.21.0" },
+    { name = "litert-lm-builder", specifier = "==0.21.0" },
+    { name = "litert-quantizer", specifier = "==0.12.0" },
     { name = "litert-torch", specifier = "==0.11.1" },
     { name = "numpy", specifier = ">=1.26.0" },
     { name = "pillow", specifier = ">=10.0.0" },

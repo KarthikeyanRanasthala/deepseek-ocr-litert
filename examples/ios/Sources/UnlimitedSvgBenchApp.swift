@@ -8,7 +8,8 @@ import CLiteRTLM
 /// C API directly — zero custom inference SDK or wrapper.
 ///
 /// Supports both interactive taps and headless CLI launches via `xcrun devicectl device process launch`:
-///   --backend gpu|cpu --model <filename in Documents> --image <filename in Documents> --ctx 4096 --repeat 2 --autorun
+///   --backend gpu|cpu --model <filename in Documents> --image <filename in Documents> \
+///   --ctx 4096 --repeat 2 [--no-residency|--enable-residency] --autorun
 @main
 struct UnlimitedSvgBenchApp: App {
     @StateObject private var model = BenchState()
@@ -45,6 +46,53 @@ struct UnlimitedSvgBenchApp: App {
     }
 }
 
+private final class SvgXmlValidator: NSObject, XMLParserDelegate {
+    private(set) var rootTag: String?
+    private(set) var sawDisallowedDtd = false
+
+    func parser(
+        _ parser: XMLParser,
+        didStartElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?,
+        attributes attributeDict: [String: String] = [:]
+    ) {
+        if rootTag == nil {
+            rootTag = elementName.lowercased()
+        }
+    }
+
+    func parser(_ parser: XMLParser, foundNotationDeclarationWithName name: String, publicID: String?, systemID: String?) {
+        sawDisallowedDtd = true
+        parser.abortParsing()
+    }
+
+    func parser(_ parser: XMLParser, foundUnparsedEntityDeclarationWithName name: String, publicID: String?, systemID: String?, notationName: String?) {
+        sawDisallowedDtd = true
+        parser.abortParsing()
+    }
+
+    func parser(_ parser: XMLParser, foundAttributeDeclarationWithName attributeName: String, forElement elementName: String, type: String?, defaultValue: String?) {
+        sawDisallowedDtd = true
+        parser.abortParsing()
+    }
+
+    func parser(_ parser: XMLParser, foundElementDeclarationWithName elementName: String, model: String) {
+        sawDisallowedDtd = true
+        parser.abortParsing()
+    }
+
+    func parser(_ parser: XMLParser, foundInternalEntityDeclarationWithName name: String, value: String?) {
+        sawDisallowedDtd = true
+        parser.abortParsing()
+    }
+
+    func parser(_ parser: XMLParser, foundExternalEntityDeclarationWithName name: String, publicID: String?, systemID: String?) {
+        sawDisallowedDtd = true
+        parser.abortParsing()
+    }
+}
+
 final class BenchState: ObservableObject {
     @Published var backend: String = "gpu"
     @Published var running: Bool = false
@@ -54,7 +102,8 @@ final class BenchState: ObservableObject {
     private var imageFileName = "play_icon.png"
     private var maxNumTokens: Int32 = 4096
     private var repeatCount: Int = 2
-    private var enableMetalResidency: Bool = true
+    // Default off on 6-8 GB iPhones to prevent Metal residency-set jetsam across repeated conversations.
+    private var enableMetalResidency: Bool = ProcessInfo.processInfo.physicalMemory > UInt64(8) * 1024 * 1024 * 1024
     private var launched = false
 
     private func docsDir() -> URL {
@@ -80,6 +129,15 @@ final class BenchState: ObservableObject {
         }
     }
 
+    private func checkStatus(_ status: LiteRtLmStatusCode, _ op: String) -> Bool {
+        guard status == kLiteRtLmStatusOk else {
+            let msg = litert_lm_get_last_error_message().map { String(cString: $0) } ?? "(null)"
+            self.log("RUN_ERROR \(op) status=\(status.rawValue) err=\(msg)")
+            return false
+        }
+        return true
+    }
+
     private func memoryStats() -> (physMB: Double, availMB: Double, totalGB: Double) {
         var vm = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
@@ -94,43 +152,96 @@ final class BenchState: ObservableObject {
         return (physMB, availMB, totalGB)
     }
 
-    /// Exact Unlimited-SVG 2048x2048 preprocessing: alpha on white + gray (127,127,127) letterbox pad.
+    /// Unlimited-SVG 2048x2048 preprocessing: EXIF orientation via UIImage.draw, explicit sRGB
+    /// standard-range rendering, alpha composited on white, gray (127,127,127) letterbox pad.
     private func preprocess2048(srcURL: URL, dstURL: URL) throws {
-        guard let uiImg = UIImage(contentsOfFile: srcURL.path), let cgImg = uiImg.cgImage else {
+        guard let uiImg = UIImage(contentsOfFile: srcURL.path) else {
             throw NSError(domain: "Bench", code: 1, userInfo: [NSLocalizedDescriptionKey: "Failed to load \(srcURL.path)"])
         }
-        let size = 2048
-        let cs = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(
-            data: nil,
-            width: size,
-            height: size,
-            bitsPerComponent: 8,
-            bytesPerRow: size * 4,
-            space: cs,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            throw NSError(domain: "Bench", code: 2, userInfo: [NSLocalizedDescriptionKey: "CGContext init failed"])
+        let pixelW = uiImg.size.width * uiImg.scale
+        let pixelH = uiImg.size.height * uiImg.scale
+        guard pixelW > 0, pixelH > 0 else {
+            throw NSError(domain: "Bench", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid image dimensions for \(srcURL.path)"])
         }
-        ctx.interpolationQuality = .high
-        ctx.setFillColor(red: 127.0 / 255.0, green: 127.0 / 255.0, blue: 127.0 / 255.0, alpha: 1.0)
-        ctx.fill(CGRect(x: 0, y: 0, width: size, height: size))
-
-        let w = CGFloat(cgImg.width), h = CGFloat(cgImg.height)
-        let scale = min(CGFloat(size) / w, CGFloat(size) / h)
-        let drawW = (w * scale).rounded()
-        let drawH = (h * scale).rounded()
-        let rect = CGRect(x: ((CGFloat(size) - drawW) / 2.0).rounded(.down),
-                          y: ((CGFloat(size) - drawH) / 2.0).rounded(.down),
-                          width: drawW, height: drawH)
-        ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
-        ctx.fill(rect)
-        ctx.draw(cgImg, in: rect)
-
-        guard let outCG = ctx.makeImage(), let png = UIImage(cgImage: outCG).pngData() else {
-            throw NSError(domain: "Bench", code: 3, userInfo: [NSLocalizedDescriptionKey: "PNG encode failed"])
+        guard let srgb = CGColorSpace(name: CGColorSpace.sRGB),
+              let grayColor = CGColor(colorSpace: srgb, components: [127.0 / 255.0, 127.0 / 255.0, 127.0 / 255.0, 1.0]),
+              let whiteColor = CGColor(colorSpace: srgb, components: [1.0, 1.0, 1.0, 1.0]) else {
+            throw NSError(domain: "Bench", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed to create sRGB color space"])
         }
-        try png.write(to: dstURL)
+
+        let size: CGFloat = 2048.0
+        let scale = min(size / pixelW, size / pixelH)
+        let drawW = max(1.0, (pixelW * scale).rounded())
+        let drawH = max(1.0, (pixelH * scale).rounded())
+        let dstRect = CGRect(
+            x: ((size - drawW) / 2.0).rounded(.down),
+            y: ((size - drawH) / 2.0).rounded(.down),
+            width: drawW,
+            height: drawH
+        )
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        format.preferredRange = .standard
+
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size), format: format)
+        let png = renderer.pngData { ctx in
+            let cg = ctx.cgContext
+            cg.interpolationQuality = .high
+            cg.setFillColor(grayColor)
+            cg.fill(CGRect(x: 0, y: 0, width: size, height: size))
+            cg.setFillColor(whiteColor)
+            cg.fill(dstRect)
+            // UIImage.draw(in:) honors EXIF imageOrientation and composites alpha onto the white rect.
+            uiImg.draw(in: dstRect)
+        }
+        try png.write(to: dstURL, options: .atomic)
+    }
+
+    private func extractAssistantText(fromJsonResponse respText: String) -> String {
+        guard let data = respText.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return respText
+        }
+        if let str = obj["content"] as? String {
+            return str
+        }
+        if let parts = obj["content"] as? [[String: Any]] {
+            let texts = parts.compactMap { part -> String? in
+                if let t = part["text"] as? String {
+                    return t
+                }
+                return nil
+            }
+            if !texts.isEmpty {
+                return texts.joined()
+            }
+        }
+        return respText
+    }
+
+    private func extractAndValidateSvg(from text: String) -> (validXml: Bool, svg: String?) {
+        guard let startRange = text.range(of: "<svg\\b", options: [.regularExpression, .caseInsensitive]),
+              let endRange = text.range(of: "</svg>", options: [.backwards, .caseInsensitive]),
+              endRange.lowerBound >= startRange.lowerBound else {
+            return (false, nil)
+        }
+        let svg = String(text[startRange.lowerBound..<endRange.upperBound])
+        if svg.range(of: "<!\\s*(DOCTYPE|ENTITY)\\b", options: [.regularExpression, .caseInsensitive]) != nil {
+            return (false, nil)
+        }
+        guard let xmlData = svg.data(using: .utf8) else {
+            return (false, nil)
+        }
+        let parser = XMLParser(data: xmlData)
+        let validator = SvgXmlValidator()
+        parser.delegate = validator
+        parser.shouldProcessNamespaces = true
+        parser.shouldResolveExternalEntities = false
+        let ok = parser.parse()
+        let valid = ok && parser.parserError == nil && !validator.sawDisallowedDtd && validator.rootTag == "svg"
+        return (valid, svg)
     }
 
     func handleLaunchArguments() {
@@ -145,12 +256,13 @@ final class BenchState: ObservableObject {
         var i = 1
         while i < args.count {
             switch args[i] {
-            case "--backend": if i + 1 < args.count { backend = args[i + 1]; i += 1 }
+            case "--backend": if i + 1 < args.count { backend = args[i + 1].lowercased(); i += 1 }
             case "--model": if i + 1 < args.count { modelFileName = args[i + 1]; i += 1 }
             case "--image": if i + 1 < args.count { imageFileName = args[i + 1]; i += 1 }
-            case "--ctx": if i + 1 < args.count { maxNumTokens = Int32(args[i + 1]) ?? 4096; i += 1 }
-            case "--repeat": if i + 1 < args.count { repeatCount = Int(args[i + 1]) ?? 2; i += 1 }
+            case "--ctx": if i + 1 < args.count { maxNumTokens = max(512, Int32(args[i + 1]) ?? 4096); i += 1 }
+            case "--repeat": if i + 1 < args.count { repeatCount = max(1, Int(args[i + 1]) ?? 2); i += 1 }
             case "--no-residency": enableMetalResidency = false
+            case "--enable-residency": enableMetalResidency = true
             case "--autorun": autorun = true
             default: break
             }
@@ -158,13 +270,13 @@ final class BenchState: ObservableObject {
         }
 
         let m = memoryStats()
-        var maj: Int32 = 0, min: Int32 = 0, pat: Int32 = 0
-        litert_lm_get_api_version(&maj, &min, &pat)
+        var maj: Int32 = 0, minVer: Int32 = 0, pat: Int32 = 0
+        let verSt = litert_lm_get_api_version(&maj, &minVer, &pat)
         let thermal = ProcessInfo.processInfo.thermalState.rawValue
         log("=== PHYSICAL iOS DEVICE INFO ===")
         log("Device: \(UIDevice.current.model) | OS: \(UIDevice.current.systemName) \(UIDevice.current.systemVersion)")
         log("RAM total=\(String(format: "%.2f", m.totalGB))GB | app_avail=\(String(format: "%.0f", m.availMB))MiB | phys=\(String(format: "%.1f", m.physMB))MiB | thermal=\(thermal)")
-        log("CLiteRTLM C API: \(maj).\(min).\(pat) | cores=\(ProcessInfo.processInfo.processorCount)")
+        log("CLiteRTLM C API: \(verSt == kLiteRtLmStatusOk ? "\(maj).\(minVer).\(pat)" : "err(\(verSt.rawValue))") | cores=\(ProcessInfo.processInfo.processorCount) | residency=\(enableMetalResidency)")
 
         if autorun {
             startRun()
@@ -172,16 +284,22 @@ final class BenchState: ObservableObject {
     }
 
     func startRun() {
+        guard !running else { return }
         running = true
-        let selectedBackend = backend
+        let selectedBackend = backend.lowercased()
         let modelURL = docsDir().appendingPathComponent(modelFileName)
         let imageURL = docsDir().appendingPathComponent(imageFileName)
-        let ctxLen = maxNumTokens
-        let repeats = repeatCount
+        let ctxLen = max(512, maxNumTokens)
+        let repeats = max(1, repeatCount)
+        let residency = enableMetalResidency
 
         DispatchQueue.global(qos: .userInitiated).async {
             defer { DispatchQueue.main.async { self.running = false } }
 
+            guard selectedBackend == "gpu" || selectedBackend == "cpu" else {
+                self.log("RUN_ERROR unsupported backend '\(selectedBackend)' (expected gpu or cpu)")
+                return
+            }
             guard FileManager.default.fileExists(atPath: modelURL.path) else {
                 self.log("RUN_ERROR missing model at \(modelURL.path)")
                 return
@@ -193,7 +311,12 @@ final class BenchState: ObservableObject {
 
             let cacheURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("litert_cache_\(selectedBackend)", isDirectory: true)
-            try? FileManager.default.createDirectory(at: cacheURL, withIntermediateDirectories: true)
+            do {
+                try FileManager.default.createDirectory(at: cacheURL, withIntermediateDirectories: true)
+            } catch {
+                self.log("RUN_ERROR create cache dir failed: \(error.localizedDescription)")
+                return
+            }
             let prepURL = cacheURL.appendingPathComponent("prepared_2048.png")
 
             do {
@@ -211,20 +334,19 @@ final class BenchState: ObservableObject {
                 nil,
                 &settings
             )
-            guard st == kLiteRtLmStatusOk, let s = settings else {
-                let msg = litert_lm_get_last_error_message().map { String(cString: $0) } ?? "(null)"
-                self.log("RUN_ERROR settings_create status=\(st.rawValue) err=\(msg)")
+            guard self.checkStatus(st, "settings_create"), let s = settings else { return }
+
+            let settingsConfigured =
+                self.checkStatus(litert_lm_engine_settings_set_max_num_tokens(s, ctxLen), "set_max_num_tokens") &&
+                self.checkStatus(litert_lm_engine_settings_set_max_num_images(s, 1), "set_max_num_images") &&
+                self.checkStatus(litert_lm_engine_settings_set_cache_dir(s, cacheURL.path), "set_cache_dir") &&
+                self.checkStatus(litert_lm_engine_settings_enable_benchmark(s), "enable_benchmark") &&
+                self.checkStatus(litert_lm_engine_settings_set_gpu_enable_metal_residency_set(s, residency), "set_gpu_enable_metal_residency_set") &&
+                (selectedBackend != "cpu" || self.checkStatus(litert_lm_engine_settings_set_num_threads(s, 4), "set_num_threads"))
+
+            if !settingsConfigured {
+                litert_lm_engine_settings_delete(s)
                 return
-            }
-            litert_lm_engine_settings_set_max_num_tokens(s, ctxLen)
-            litert_lm_engine_settings_set_max_num_images(s, 1)
-            litert_lm_engine_settings_set_cache_dir(s, cacheURL.path)
-            litert_lm_engine_settings_enable_benchmark(s)
-            if selectedBackend == "gpu" && !self.enableMetalResidency {
-                litert_lm_engine_settings_set_gpu_enable_metal_residency_set(s, false)
-            }
-            if selectedBackend == "cpu" {
-                litert_lm_engine_settings_set_num_threads(s, 4)
             }
 
             let tInit0 = CFAbsoluteTimeGetCurrent()
@@ -241,7 +363,7 @@ final class BenchState: ObservableObject {
             defer { litert_lm_engine_delete(eng) }
 
             let mInit = self.memoryStats()
-            self.log("ENGINE_INIT backend=\(selectedBackend) ctx=\(ctxLen) init_s=\(String(format: "%.3f", initSec)) phys=\(String(format: "%.0f", mInit.physMB))MiB avail=\(String(format: "%.0f", mInit.availMB))MiB")
+            self.log("ENGINE_INIT backend=\(selectedBackend) residency=\(residency) ctx=\(ctxLen) init_s=\(String(format: "%.3f", initSec)) phys=\(String(format: "%.0f", mInit.physMB))MiB avail=\(String(format: "%.0f", mInit.availMB))MiB")
 
             let msgDict: [String: Any] = [
                 "role": "user",
@@ -262,71 +384,97 @@ final class BenchState: ObservableObject {
                     let thermBefore = ProcessInfo.processInfo.thermalState.rawValue
                     // Non-NULL ConversationConfig is mandatory in CLiteRTLM v0.21.0 to enable Vision!
                     var convCfg: OpaquePointer? = nil
-                    litert_lm_conversation_config_create(&convCfg)
-                    var conv: OpaquePointer? = nil
-                    st = litert_lm_conversation_create(eng, convCfg, &conv)
-                    litert_lm_conversation_config_delete(convCfg)
-                    guard st == kLiteRtLmStatusOk, let c = conv else {
-                        let msg = litert_lm_get_last_error_message().map { String(cString: $0) } ?? "(null)"
-                        self.log("RUN_ERROR conversation_create status=\(st.rawValue) err=\(msg)")
+                    guard self.checkStatus(litert_lm_conversation_config_create(&convCfg), "conversation_config_create"),
+                          let cfg = convCfg else {
                         return false
                     }
+                    var conv: OpaquePointer? = nil
+                    st = litert_lm_conversation_create(eng, cfg, &conv)
+                    litert_lm_conversation_config_delete(cfg)
+                    guard self.checkStatus(st, "conversation_create"), let c = conv else {
+                        return false
+                    }
+                    defer { litert_lm_conversation_delete(c) }
 
                     var opt: OpaquePointer? = nil
-                    litert_lm_conversation_optional_args_create(&opt)
-                    litert_lm_conversation_optional_args_set_max_output_tokens(opt, maxOut)
+                    guard self.checkStatus(litert_lm_conversation_optional_args_create(&opt), "optional_args_create"),
+                          let optPtr = opt else {
+                        return false
+                    }
+                    let optSet = self.checkStatus(
+                        litert_lm_conversation_optional_args_set_max_output_tokens(optPtr, maxOut),
+                        "optional_args_set_max_output_tokens"
+                    )
+                    if !optSet {
+                        litert_lm_conversation_optional_args_delete(optPtr)
+                        return false
+                    }
 
                     let tGen0 = CFAbsoluteTimeGetCurrent()
                     var resp: OpaquePointer? = nil
-                    st = litert_lm_conversation_send_message(c, msgJSON, "{}", opt, &resp)
+                    st = litert_lm_conversation_send_message(c, msgJSON, "{}", optPtr, &resp)
                     let genSec = CFAbsoluteTimeGetCurrent() - tGen0
-                    litert_lm_conversation_optional_args_delete(opt)
+                    litert_lm_conversation_optional_args_delete(optPtr)
 
-                    if st != kLiteRtLmStatusOk || resp == nil {
+                    guard st == kLiteRtLmStatusOk, let respPtr = resp else {
                         let msg = litert_lm_get_last_error_message().map { String(cString: $0) } ?? "(null)"
                         let m = self.memoryStats()
                         self.log("RUN_ERROR send_message iter=\(iter) status=\(st.rawValue) elapsed=\(String(format: "%.2f", genSec))s phys=\(String(format: "%.0f", m.physMB))MiB avail=\(String(format: "%.0f", m.availMB))MiB err=\(msg)")
-                        litert_lm_conversation_delete(c)
                         return false
                     }
+                    defer { litert_lm_json_response_delete(respPtr) }
 
                     var respCStr: UnsafePointer<CChar>? = nil
-                    litert_lm_json_response_get_string(resp, &respCStr)
+                    guard self.checkStatus(litert_lm_json_response_get_string(respPtr, &respCStr), "json_response_get_string") else {
+                        return false
+                    }
                     let respText = respCStr.map { String(cString: $0) } ?? ""
-                    litert_lm_json_response_delete(resp)
 
                     var ttft = 0.0, preTps = 0.0, decTps = 0.0
                     var preTok = 0, decTok = 0
                     var binfo: OpaquePointer? = nil
                     if litert_lm_conversation_get_benchmark_info(c, &binfo) == kLiteRtLmStatusOk, let bi = binfo {
-                        litert_lm_benchmark_info_get_time_to_first_token(bi, &ttft)
+                        defer { litert_lm_benchmark_info_delete(bi) }
+                        _ = litert_lm_benchmark_info_get_time_to_first_token(bi, &ttft)
                         var nPre = 0, nDec = 0
-                        litert_lm_benchmark_info_get_num_prefill_turns(bi, &nPre)
-                        litert_lm_benchmark_info_get_num_decode_turns(bi, &nDec)
-                        if nPre > 0 {
-                            litert_lm_benchmark_info_get_prefill_tokens_per_sec_at(bi, nPre - 1, &preTps)
-                            litert_lm_benchmark_info_get_prefill_token_count_at(bi, nPre - 1, &preTok)
+                        if litert_lm_benchmark_info_get_num_prefill_turns(bi, &nPre) == kLiteRtLmStatusOk, nPre > 0 {
+                            _ = litert_lm_benchmark_info_get_prefill_tokens_per_sec_at(bi, nPre - 1, &preTps)
+                            _ = litert_lm_benchmark_info_get_prefill_token_count_at(bi, nPre - 1, &preTok)
                         }
-                        if nDec > 0 {
-                            litert_lm_benchmark_info_get_decode_tokens_per_sec_at(bi, nDec - 1, &decTps)
-                            litert_lm_benchmark_info_get_decode_token_count_at(bi, nDec - 1, &decTok)
+                        if litert_lm_benchmark_info_get_num_decode_turns(bi, &nDec) == kLiteRtLmStatusOk, nDec > 0 {
+                            _ = litert_lm_benchmark_info_get_decode_tokens_per_sec_at(bi, nDec - 1, &decTps)
+                            _ = litert_lm_benchmark_info_get_decode_token_count_at(bi, nDec - 1, &decTok)
                         }
-                        litert_lm_benchmark_info_delete(bi)
                     }
-                    litert_lm_conversation_delete(c)
 
                     let outURL = self.docsDir().appendingPathComponent("out_\(selectedBackend)_iter\(iter).json")
-                    try? respText.write(to: outURL, atomically: true, encoding: .utf8)
+                    do {
+                        try respText.write(to: outURL, atomically: true, encoding: .utf8)
+                    } catch {
+                        self.log("RUN_ERROR write_output iter=\(iter) path=\(outURL.path) err=\(error.localizedDescription)")
+                        return false
+                    }
+
+                    let assistantText = self.extractAssistantText(fromJsonResponse: respText)
+                    let (xmlValid, svg) = self.extractAndValidateSvg(from: assistantText)
+                    if xmlValid, let validSvg = svg {
+                        let svgURL = self.docsDir().appendingPathComponent("out_\(selectedBackend)_iter\(iter).svg")
+                        do {
+                            try validSvg.write(to: svgURL, atomically: true, encoding: .utf8)
+                        } catch {
+                            self.log("RUN_ERROR write_svg iter=\(iter) path=\(svgURL.path) err=\(error.localizedDescription)")
+                            return false
+                        }
+                    }
 
                     let mAfter = self.memoryStats()
                     let thermAfter = ProcessInfo.processInfo.thermalState.rawValue
-                    let hasSvg = respText.contains("<svg") && respText.contains("</svg>")
                     self.log(
-                        "RUN_RESULT backend=\(selectedBackend) residency=\(self.enableMetalResidency) iter=\(iter)/\(repeats) " +
+                        "RUN_RESULT backend=\(selectedBackend) residency=\(residency) iter=\(iter)/\(repeats) " +
                         "wall_s=\(String(format: "%.3f", genSec)) dec_ttft_s=\(String(format: "%.3f", ttft)) " +
                         "pre=\(preTok)tok(\(String(format: "%.1f", preTps))t/s) " +
                         "dec=\(decTok)tok(\(String(format: "%.2f", decTps))t/s) " +
-                        "has_svg=\(hasSvg) resp_len=\(respText.count) " +
+                        "xml_valid=\(xmlValid) has_svg=\(svg != nil) svg_chars=\(svg?.count ?? 0) resp_len=\(respText.count) " +
                         "phys=\(String(format: "%.0f", mAfter.physMB))MiB avail=\(String(format: "%.0f", mAfter.availMB))MiB " +
                         "thermal=\(thermBefore)->\(thermAfter)"
                     )

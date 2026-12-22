@@ -1,3 +1,6 @@
+> [!NOTE]
+> **Superseded Historical Milestone 4–5 Archive:** This draft documents the intermediate Milestone 4–5 desktop-only release prior to Milestone 6–7 cross-platform presets, physical mobile/browser validation, and the letterbox-aligned visual-scoring fix. Visual SSIM values below (`0.8268`, `0.7515`) reflect the legacy pre-alignment non-square scorer (rescored in `artifacts/aligned_rescore_summary.json` to `0.9485` 5-fixture / `0.9213` 8-fixture for `m4-8k-int4_b32`), native-vs-browser memory comparisons (`3.70 GiB` native vs `8.24 GiB` 7-proc Chrome ONNX) are not apples-to-apples browser comparisons, and browser/mobile status sections are superseded. For current `v0.1.0` publication-ready specs, checksums, and aligned benchmarks, see [hf-model-card-unlimited-svg-litertlm.md](hf-model-card-unlimited-svg-litertlm.md) and [docs/releases/v0.1.0.md](../releases/v0.1.0.md).
+
 # Release Note & Model Card Draft: Standalone Sparse-MoE GPU `Unlimited-SVG` `.litertlm` Artifacts (8K / 16K / 32K)
 
 > **Status:** Local draft — NOT published or uploaded (awaiting user approval).  

@@ -1,26 +1,29 @@
 #!/usr/bin/env python3
-"""Generates expanded, permissively licensed evaluation image fixtures under `tests/fixtures/`.
+"""Generates synthetic, permissively licensed evaluation image fixtures under `tests/fixtures/`.
 
-Covers all Milestone 4 evaluation categories in addition to existing `play_icon.png`,
-`bar_chart.png`, and `unlimited_svg_logo.png`:
+Default mode generates the 5 expanded Milestone 4 fixtures plus `eval_manifest.json`
+without overwriting existing committed core fixtures (`play_icon.png`, `bar_chart.png`,
+`dense_infographic.png`):
 1. `gradient_badge.png` — multi-stop linear & radial gradients, curved shield, star, shadow.
 2. `flowchart_diagram.png` — multi-node technical diagram with arrows, diamond decision, small text.
 3. `annotated_line_chart.png` — multi-series chart with gridlines, legend, axis ticks, small numbers.
 4. `complex_illustration.png` — layered mountain/sunset/lake/sailboat scenic vector illustration.
-5. `natural_photo_scene.png` — high-frequency textured realistic sunlit coastal photograph-like scene.
+5. `natural_photo_scene.png` — procedurally generated synthetic sunlit coastal landscape (NOT a real photo).
+
+Pass `--include-core` to also synthesize deterministic `play_icon.png`, `bar_chart.png`,
+and `dense_infographic.png` (gated off by default to preserve committed PNG benchmark parity).
 """
 
 from __future__ import annotations
 
+import argparse
 import json
-import math
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter
 
 from deepseek_ocr_litert.visual_eval import rasterize_svg_to_png
-
 
 GRADIENT_BADGE_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
@@ -206,8 +209,128 @@ COMPLEX_ILLUSTRATION_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0
 </svg>"""
 
 
+def make_play_icon(out_path: Path, size: int = 512) -> None:
+    """Generates the deterministic synthetic blue rounded-square play button icon."""
+    img = Image.new("RGB", (size, size), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    s = size / 512.0
+    draw.rounded_rectangle(
+        [round(48 * s), round(48 * s), round(464 * s), round(464 * s)],
+        radius=round(64 * s),
+        fill=(37, 99, 235),
+    )
+    draw.ellipse(
+        [round(136 * s), round(136 * s), round(376 * s), round(376 * s)],
+        fill=(255, 255, 255),
+    )
+    draw.polygon(
+        [
+            (round(224 * s), round(184 * s)),
+            (round(224 * s), round(328 * s)),
+            (round(336 * s), round(256 * s)),
+        ],
+        fill=(37, 99, 235),
+    )
+    img.save(out_path)
+
+
+def make_bar_chart(out_path: Path, width: int = 640, height: int = 480) -> None:
+    """Generates the deterministic synthetic 4-bar column chart fixture."""
+    img = Image.new("RGB", (width, height), (250, 250, 252))
+    draw = ImageDraw.Draw(img)
+    sx = width / 640.0
+    sy = height / 480.0
+    # L-shaped chart axes
+    axis_color = (30, 41, 59)
+    axis_w = max(1, round(4 * min(sx, sy)))
+    draw.line([(round(80 * sx), round(60 * sy)), (round(80 * sx), round(400 * sy))], fill=axis_color, width=axis_w)
+    draw.line([(round(80 * sx), round(400 * sy)), (round(580 * sx), round(400 * sy))], fill=axis_color, width=axis_w)
+    bars = [
+        (130, 260, 198, 398, (59, 130, 246)),
+        (240, 180, 308, 398, (16, 185, 129)),
+        (350, 110, 418, 398, (245, 158, 11)),
+        (460, 210, 528, 398, (239, 68, 68)),
+    ]
+    for x0, y0, x1, y1, color in bars:
+        draw.rectangle(
+            [round(x0 * sx), round(y0 * sy), round(x1 * sx), round(y1 * sy)],
+            fill=color,
+        )
+    img.save(out_path)
+
+
+def build_dense_infographic_svg(width: int = 1200, height: int = 900) -> str:
+    """Builds the deterministic synthetic 16-node dashboard infographic SVG."""
+    palette = ["#2563eb", "#059669", "#d97706", "#dc2626", "#7c3aed", "#0891b2"]
+    bar_palette = ["#3b82f6", "#10b981", "#d97706", "#ef4444", "#8b5cf6", "#06b6d4"]
+    card_w, card_h = 272, 178
+    margin_x, gap_x = 30, 18
+    start_y, gap_y = 90, 18
+
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}">',
+        f'  <rect width="{width}" height="{height}" fill="#f8fafc"/>',
+        f'  <rect width="{width}" height="68" fill="#0f172a"/>',
+        '  <text x="40" y="43" font-family="Helvetica, Arial, sans-serif" font-size="25" font-weight="bold" fill="#ffffff">On-Device Multimodal Architecture Dashboard (16-Node Matrix)</text>',
+    ]
+
+    for idx in range(16):
+        row, col = divmod(idx, 4)
+        x = margin_x + col * (card_w + gap_x)
+        y = start_y + row * (card_h + gap_y)
+        hdr = palette[idx % len(palette)]
+        group_num = (idx % 4) + 1
+        lat_s = f"{0.4 + 0.1 * idx:.1f}ms"
+        mem_s = f"{120 + 18 * idx}MB"
+        cos_s = f"0.99{9 - (idx % 5)}"
+
+        parts.append(f'  <rect x="{x}" y="{y}" width="{card_w}" height="{card_h}" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>')
+        parts.append(f'  <path d="M{x + 10},{y} h{card_w - 20} a10,10 0 0 1 10,10 v22 h-{card_w} v-22 a10,10 0 0 1 10,-10 z" fill="{hdr}"/>')
+        parts.append(
+            f'  <text x="{x + 12}" y="{y + 21}" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" fill="#ffffff">Layer {idx:02d} · Expert Group {group_num}</text>'
+        )
+        parts.append(f'  <circle cx="{x + card_w - 18}" cy="{y + 16}" r="5.5" fill="#bbf7d0"/>')
+
+        # 7 deterministic mini-bars
+        bar_base_y = y + 114
+        for b in range(7):
+            bh = 18 + ((idx * 17 + b * 29 + 11) % 52)
+            bx = x + 16 + b * 17
+            bc = bar_palette[(idx + b) % len(bar_palette)]
+            parts.append(f'  <rect x="{bx}" y="{bar_base_y - bh}" width="11" height="{bh}" rx="2" fill="{bc}"/>')
+
+        # 6-point deterministic sparkline
+        pts = []
+        for s_idx in range(6):
+            sx_p = x + 150 + s_idx * 20
+            sy_p = y + 46 + ((idx * 13 + s_idx * 23 + (s_idx % 2) * 19) % 50)
+            pts.append((sx_p, sy_p))
+        pts_str = " ".join(f"{px},{py}" for px, py in pts)
+        parts.append(f'  <polyline fill="none" stroke="{hdr}" stroke-width="2.2" points="{pts_str}"/>')
+        for px, py in pts:
+            parts.append(f'  <circle cx="{px}" cy="{py}" r="3.2" fill="{hdr}"/>')
+
+        # Divider + 3 metric chips
+        parts.append(f'  <line x1="{x + 14}" y1="{y + 126}" x2="{x + card_w - 14}" y2="{y + 126}" stroke="#e2e8f0" stroke-width="1"/>')
+        chips = [("LAT", lat_s), ("MEM", mem_s), ("COS", cos_s)]
+        for c_idx, (label, val) in enumerate(chips):
+            cx = x + 14 + c_idx * 84
+            cy = y + 134
+            parts.append(f'  <rect x="{cx}" y="{cy}" width="76" height="34" rx="5" fill="#f1f5f9"/>')
+            parts.append(f'  <text x="{cx + 38}" y="{cy + 13}" font-family="Helvetica, Arial, sans-serif" font-size="9" fill="#64748b" text-anchor="middle">{label}</text>')
+            parts.append(f'  <text x="{cx + 38}" y="{cy + 27}" font-family="Helvetica, Arial, sans-serif" font-size="11" font-weight="bold" fill="#0f172a" text-anchor="middle">{val}</text>')
+
+    parts.append("</svg>")
+    return "\n".join(parts)
+
+
+def make_dense_infographic(out_path: Path, width: int = 1200, height: int = 900) -> None:
+    """Generates the deterministic synthetic 16-node dashboard infographic fixture."""
+    rasterize_svg_to_png(build_dense_infographic_svg(width=width, height=height), out_path, width=width, height=height)
+
+
 def make_natural_photo_scene(out_path: Path, width: int = 640, height: int = 480) -> None:
-    """Generates a deterministic, high-frequency textured realistic photograph-like coastal sunset scene."""
+    """Generates a deterministic, procedurally textured synthetic coastal sunset landscape (NOT a real photograph)."""
     rng = np.random.default_rng(42)
     yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
     u = xx / width
@@ -272,36 +395,95 @@ def make_natural_photo_scene(out_path: Path, width: int = 640, height: int = 480
     pil_img.save(out_path)
 
 
-def main() -> int:
-    out_dir = Path("tests/fixtures")
+def build_eval_manifest() -> list[dict[str, object]]:
+    """Returns the 8-fixture Milestone 4 evaluation manifest."""
+    return [
+        {"file": "play_icon.png", "category": "icon", "expected_labels": []},
+        {"file": "bar_chart.png", "category": "chart_simple", "expected_labels": []},
+        {
+            "file": "unlimited_svg_logo.png",
+            "category": "logo_text",
+            "expected_labels": [],
+            "notes": (
+                "Verbatim copy of baidu/Unlimited-SVG/assets/logo.png displaying Baidu / ERNIE "
+                "rendered as vector curves (not 'Unlimited' or 'SVG' text); expected_labels is "
+                "empty to avoid bogus '<svg>' substring false positives."
+            ),
+        },
+        {"file": "gradient_badge.png", "category": "gradients", "expected_labels": []},
+        {
+            "file": "flowchart_diagram.png",
+            "category": "diagram_small_text",
+            "expected_labels": [
+                "Sparse MoE",
+                "Image Input",
+                "DeepEncoder",
+                "Router",
+                "Routed Experts",
+                "Shared Experts",
+                "Streaming SVG Output",
+            ],
+        },
+        {
+            "file": "annotated_line_chart.png",
+            "category": "chart_small_text",
+            "expected_labels": [
+                "GPU Decode Throughput",
+                "250",
+                "200",
+                "150",
+                "100",
+                "50",
+                "M0 CPU",
+                "M1 Dense",
+                "M3 SDPA",
+                "Sparse INT4",
+                "Sparse INT8",
+            ],
+        },
+        {"file": "complex_illustration.png", "category": "illustration_complex", "expected_labels": []},
+        {"file": "natural_photo_scene.png", "category": "photograph_textured", "expected_labels": []},
+    ]
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=Path("tests/fixtures"),
+        help="Destination directory for generated fixtures and eval_manifest.json (default: tests/fixtures).",
+    )
+    parser.add_argument(
+        "--include-core",
+        action="store_true",
+        help=(
+            "Also generate play_icon.png, bar_chart.png, and dense_infographic.png. "
+            "Disabled by default so existing committed core PNGs are not overwritten."
+        ),
+    )
+    args = parser.parse_args(argv)
+
+    out_dir: Path = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    generated = 0
+    if args.include_core:
+        make_play_icon(out_dir / "play_icon.png", size=512)
+        make_bar_chart(out_dir / "bar_chart.png", width=640, height=480)
+        make_dense_infographic(out_dir / "dense_infographic.png", width=1200, height=900)
+        generated += 3
 
     rasterize_svg_to_png(GRADIENT_BADGE_SVG, out_dir / "gradient_badge.png", width=512, height=512)
     rasterize_svg_to_png(FLOWCHART_DIAGRAM_SVG, out_dir / "flowchart_diagram.png", width=800, height=520)
     rasterize_svg_to_png(ANNOTATED_LINE_CHART_SVG, out_dir / "annotated_line_chart.png", width=760, height=480)
     rasterize_svg_to_png(COMPLEX_ILLUSTRATION_SVG, out_dir / "complex_illustration.png", width=800, height=560)
     make_natural_photo_scene(out_dir / "natural_photo_scene.png", width=640, height=480)
+    generated += 5
 
-    manifest = [
-        {"file": "play_icon.png", "category": "icon", "expected_labels": []},
-        {"file": "bar_chart.png", "category": "chart_simple", "expected_labels": []},
-        {"file": "unlimited_svg_logo.png", "category": "logo_text", "expected_labels": ["Unlimited", "SVG"]},
-        {"file": "gradient_badge.png", "category": "gradients", "expected_labels": []},
-        {
-            "file": "flowchart_diagram.png",
-            "category": "diagram_small_text",
-            "expected_labels": ["Sparse MoE", "Image Input", "DeepEncoder", "Router", "Routed Experts", "Shared Experts", "Streaming SVG Output"],
-        },
-        {
-            "file": "annotated_line_chart.png",
-            "category": "chart_small_text",
-            "expected_labels": ["GPU Decode Throughput", "250", "200", "150", "100", "50", "M0 CPU", "M1 Dense", "M3 SDPA", "Sparse INT4", "Sparse INT8"],
-        },
-        {"file": "complex_illustration.png", "category": "illustration_complex", "expected_labels": []},
-        {"file": "natural_photo_scene.png", "category": "photograph_textured", "expected_labels": []},
-    ]
-    (out_dir / "eval_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    print(f"Generated 5 new fixtures and eval_manifest.json ({len(manifest)} total fixtures) in {out_dir}")
+    manifest = build_eval_manifest()
+    (out_dir / "eval_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    print(f"Generated {generated} fixtures and eval_manifest.json ({len(manifest)} manifest entries) in {out_dir}")
     return 0
 
 

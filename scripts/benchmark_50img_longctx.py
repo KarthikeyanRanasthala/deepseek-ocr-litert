@@ -12,6 +12,7 @@ Reports complete all-50 metrics (never excluding failed or truncated outputs fro
 
 from __future__ import annotations
 
+import hashlib
 import json
 import statistics
 import subprocess
@@ -24,6 +25,29 @@ from typing import Any
 from deepseek_ocr_litert.visual_eval import evaluate_svg_visual_similarity
 
 PSNR_THRESHOLDS = (8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0)
+
+
+def _sha256_file(p: Path) -> str:
+    h = hashlib.sha256()
+    with p.open("rb") as f:
+        while chunk := f.read(16 * 1024 * 1024):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def resolve_manifest_and_image_dir() -> tuple[Path, Path]:
+    """Resolves the 50-image benchmark manifest, preferring committed benchmarks/ manifest when artifacts/ copy is absent."""
+    artifacts_dir = Path("artifacts/unlimited_svg_bench_50")
+    artifacts_manifest = artifacts_dir / "manifest.json"
+    committed_manifest = Path("benchmarks/unlimited_svg_bench_50_manifest.json")
+    if artifacts_manifest.exists():
+        return artifacts_manifest, artifacts_dir
+    if committed_manifest.exists():
+        img_dir = committed_manifest.parent if (committed_manifest.parent / "images").is_dir() else artifacts_dir
+        return committed_manifest, img_dir
+    raise FileNotFoundError(
+        f"Benchmark manifest not found at {artifacts_manifest} or {committed_manifest}."
+    )
 
 
 def psnr_bench_score(psnr_db: float, valid: bool) -> float:
@@ -41,7 +65,7 @@ import litert_lm as lm
 from deepseek_ocr_litert.parity import get_macos_memory_snapshot
 from deepseek_ocr_litert.svg_validation import validate_svg_generation
 
-model_path, manifest_path, ids_json, max_ctx, max_out, svg_dir_s, ckpt_path_s = sys.argv[1:8]
+model_path, manifest_path, image_base_s, ids_json, max_ctx, max_out, svg_dir_s, ckpt_path_s, model_sha256 = sys.argv[1:10]
 max_ctx, max_out = int(max_ctx), int(max_out)
 target_ids = set(json.loads(ids_json))
 svg_dir = Path(svg_dir_s)
@@ -51,14 +75,15 @@ ckpt_path.parent.mkdir(parents=True, exist_ok=True)
 
 manifest = json.loads(Path(manifest_path).read_text())
 items = [it for it in manifest["stratified_50"] if it["id"] in target_ids]
-base_dir = Path(manifest_path).parent
+base_dir = Path(image_base_s)
 
 done_by_id = {}
 if ckpt_path.exists():
     for line in ckpt_path.read_text().splitlines():
         if line.strip():
             obj = json.loads(line)
-            done_by_id[obj["id"]] = obj
+            if obj.get("model_sha256") == model_sha256 and obj.get("max_out") == max_out:
+                done_by_id[obj["id"]] = obj
 
 def prep(src: Path, dst: Path) -> Path:
     im = ImageOps.exif_transpose(Image.open(src))
@@ -121,7 +146,7 @@ if pending:
                 txt = "".join(chunks)
                 out_tok = int(bdict.get("last_decode_token_count", len(chunks)))
                 vrep = validate_svg_generation(txt, output_tokens=out_tok, max_output_tokens=max_out)
-                m = re.search(r"<svg\b.*?</svg>", txt, re.DOTALL)
+                m = re.search(r"<svg\b.*</svg\s*>", txt, re.DOTALL | re.IGNORECASE)
                 sp = ""
                 if m:
                     out_f = svg_dir / f"{it['id']}.svg"
@@ -136,6 +161,8 @@ if pending:
                     "image": it["image"],
                     "questions": int(it["questions"]),
                     "context_profile": max_ctx,
+                    "max_out": max_out,
+                    "model_sha256": model_sha256,
                     "wall_ttft_s": wall_ttft,
                     "decoder_ttft_s": dec_ttft,
                     "non_decoder_ttft_s": round(wall_ttft - dec_ttft, 3) if wall_ttft >= 0 else -1.0,
@@ -173,18 +200,23 @@ print("__BENCH50_LC__" + json.dumps({"cold_init_s": cold_init_s, "rows": rows}))
 def run_subset(tag: str, model_path: Path, ids: list[str], max_ctx: int, max_out: int) -> tuple[list[dict[str, Any]], bool, float]:
     if not ids:
         return [], False, 0.0
-    manifest_p = Path("artifacts/unlimited_svg_bench_50/manifest.json")
+    manifest_p, image_base_dir = resolve_manifest_and_image_dir()
     svg_dir = Path(f"artifacts/milestone7_50img_svgs/{tag}")
     ckpt_path = Path(f"artifacts/milestone7_50img_ckpt_{tag}.jsonl")
+    model_sha256 = _sha256_file(model_path)
 
-    print(f"\n=== [{tag}] Running {len(ids)} images on {model_path.name} (ctx={max_ctx}, max_out={max_out}) ===", flush=True)
+    print(
+        f"\n=== [{tag}] Running {len(ids)} images on {model_path.name} "
+        f"(ctx={max_ctx}, max_out={max_out}, sha256={model_sha256[:12]}) ===",
+        flush=True,
+    )
     stderr_lines: list[str] = []
     payload = None
     proc = subprocess.Popen(
         [
             sys.executable, "-u", "-c", WORKER_CODE,
-            str(model_path), str(manifest_p), json.dumps(ids),
-            str(max_ctx), str(max_out), str(svg_dir), str(ckpt_path),
+            str(model_path), str(manifest_p), str(image_base_dir), json.dumps(ids),
+            str(max_ctx), str(max_out), str(svg_dir), str(ckpt_path), model_sha256,
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -215,7 +247,7 @@ def run_subset(tag: str, model_path: Path, ids: list[str], max_ctx: int, max_out
 
 
 def score_rows(tag: str, rows: list[dict[str, Any]]) -> None:
-    base_dir = Path("artifacts/unlimited_svg_bench_50")
+    _, base_dir = resolve_manifest_and_image_dir()
     ren_dir = Path(f"artifacts/milestone7_50img_renders/{tag}")
     to_score = [r for r in rows if r.get("svg_valid") and r.get("svg_path") and not r.get("visual_eval")]
     if to_score:
@@ -308,9 +340,10 @@ def evaluate_quant_family(qtag: str, m6_key: str, model_16k: Path, model_32k: Pa
 
     merged_up_to_32k = [map_32k.get(r["id"], map_16k.get(r["id"], r)) for r in rows_8k]
 
-    s8 = aggregate_50(f"{qtag}_8k_only", rows_8k, m6_data["profiles"][m6_key]["gpu_cpu_fallback_detected"])
-    s16 = aggregate_50(f"{qtag}_up_to_16k", merged_up_to_16k, fb_16k)
-    s32 = aggregate_50(f"{qtag}_up_to_32k", merged_up_to_32k, fb_16k or fb_32k)
+    fb_8k = bool(m6_data["profiles"][m6_key]["gpu_cpu_fallback_detected"])
+    s8 = aggregate_50(f"{qtag}_8k_only", rows_8k, fb_8k)
+    s16 = aggregate_50(f"{qtag}_up_to_16k", merged_up_to_16k, fb_8k or fb_16k)
+    s32 = aggregate_50(f"{qtag}_up_to_32k", merged_up_to_32k, fb_8k or fb_16k or fb_32k)
 
     for s in (s8, s16, s32):
         print(

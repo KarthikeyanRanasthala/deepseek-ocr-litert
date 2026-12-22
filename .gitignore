@@ -7,6 +7,16 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+dist/
+build/
+
+# Secrets, local env & signing credentials
+.env
+.env.*
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
 
 # Build / artifacts / model weights (never commit large weights or generated artifacts)
 artifacts/
@@ -23,6 +33,8 @@ weights/
 *.onnx
 *.cache
 .litertlm_cache/
+litert_cache/
+*.log
 
 # OS / editor
 .DS_Store

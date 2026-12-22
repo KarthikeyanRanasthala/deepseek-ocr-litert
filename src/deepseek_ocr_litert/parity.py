@@ -81,17 +81,53 @@ def compute_routing_agreement(
     ref_weights: np.ndarray,
     test_weights: np.ndarray,
 ) -> dict[str, Any]:
-    """Compares top-k expert routing IDs (ordered and unordered set) and routing weights."""
-    r_ids = np.asarray(ref_ids).reshape(-1, ref_ids.shape[-1])
-    t_ids = np.asarray(test_ids).reshape(-1, test_ids.shape[-1])
-    r_w = np.asarray(ref_weights, dtype=np.float64).reshape(-1, ref_weights.shape[-1])
-    t_w = np.asarray(test_weights, dtype=np.float64).reshape(-1, test_weights.shape[-1])
+    """Compares top-k expert routing IDs (ordered and unordered set) and routing weights.
 
-    n_tok, k = r_ids.shape
+    Validates exact matching shapes across all four arrays, finite routing weights,
+    and non-negative unique integer expert indices per token so broadcasting or NaN
+    values can never silently produce bogus agreement metrics.
+    """
+    r_ids_raw = np.asarray(ref_ids)
+    t_ids_raw = np.asarray(test_ids)
+    r_w_raw = np.asarray(ref_weights, dtype=np.float64)
+    t_w_raw = np.asarray(test_weights, dtype=np.float64)
+
+    if r_ids_raw.ndim < 1:
+        raise ValueError(f"ref_ids must have at least 1 dimension, got shape {r_ids_raw.shape}.")
+    if not (r_ids_raw.shape == t_ids_raw.shape == r_w_raw.shape == t_w_raw.shape):
+        raise ValueError(
+            "Routing arrays must have identical shapes, got "
+            f"ref_ids={r_ids_raw.shape}, test_ids={t_ids_raw.shape}, "
+            f"ref_weights={r_w_raw.shape}, test_weights={t_w_raw.shape}."
+        )
+    if r_ids_raw.shape[-1] <= 0:
+        raise ValueError(f"Routing top_k dimension must be positive, got shape {r_ids_raw.shape}.")
+    if not (np.issubdtype(r_ids_raw.dtype, np.integer) and np.issubdtype(t_ids_raw.dtype, np.integer)):
+        raise ValueError(
+            f"Routing indices must have integer dtype, got ref_ids={r_ids_raw.dtype}, test_ids={t_ids_raw.dtype}."
+        )
+    if not (np.all(np.isfinite(r_w_raw)) and np.all(np.isfinite(t_w_raw))):
+        raise ValueError("Routing weights must be finite (no NaN or Inf values).")
+
+    k = int(r_ids_raw.shape[-1])
+    r_ids = r_ids_raw.reshape(-1, k)
+    t_ids = t_ids_raw.reshape(-1, k)
+    r_w = r_w_raw.reshape(-1, k)
+    t_w = t_w_raw.reshape(-1, k)
+
+    n_tok = int(r_ids.shape[0])
+    if n_tok > 0 and (np.any(r_ids < 0) or np.any(t_ids < 0)):
+        raise ValueError("Routing expert indices must be non-negative.")
+    for i in range(n_tok):
+        if len(set(r_ids[i].tolist())) != k or len(set(t_ids[i].tolist())) != k:
+            raise ValueError(f"Duplicate expert indices found within top-{k} routing at token {i}.")
+
     exact_ordered = int(np.sum(np.all(r_ids == t_ids, axis=-1)))
     exact_set = sum(1 for i in range(n_tok) if set(r_ids[i].tolist()) == set(t_ids[i].tolist()))
-    slot_overlap = float(
-        np.mean([len(set(r_ids[i].tolist()) & set(t_ids[i].tolist())) / k for i in range(n_tok)])
+    slot_overlap = (
+        float(np.mean([len(set(r_ids[i].tolist()) & set(t_ids[i].tolist())) / k for i in range(n_tok)]))
+        if n_tok
+        else 1.0
     )
 
     # Compare weights aligned by expert ID so tie-order differences don't mask weight parity.

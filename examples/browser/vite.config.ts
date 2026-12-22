@@ -1,16 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, type Plugin, type ResolvedConfig } from 'vite';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WASM_SRC_DIR = path.resolve(__dirname, 'node_modules/@litert-lm/core/wasm');
 
 function serveAndCopyLiteRtWasm(): Plugin {
+  let resolvedConfig: ResolvedConfig | null = null;
   return {
     name: 'litert-lm-wasm',
+    configResolved(config) {
+      resolvedConfig = config;
+    },
     configureServer(server) {
-      server.middlewares.use('/wasm', (req, res, next) => {
+      const base = (resolvedConfig?.base || '/').replace(/\/+$/, '');
+      const mountPath = `${base}/wasm`;
+      server.middlewares.use(mountPath, (req, res, next) => {
         const cleanName = path.basename((req.url || '/').split('?')[0]);
         const fullPath = path.join(WASM_SRC_DIR, cleanName);
         if (!cleanName || !fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
@@ -18,14 +24,19 @@ function serveAndCopyLiteRtWasm(): Plugin {
         }
         res.setHeader(
           'Content-Type',
-          cleanName.endsWith('.wasm') ? 'application/wasm' : 'application/javascript; charset=utf-8',
+          cleanName.endsWith('.wasm')
+            ? 'application/wasm'
+            : 'application/javascript; charset=utf-8',
         );
         res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
         fs.createReadStream(fullPath).pipe(res);
       });
     },
     closeBundle() {
-      const dstDir = path.resolve(__dirname, 'dist/wasm');
+      const outDir = resolvedConfig
+        ? path.resolve(resolvedConfig.root, resolvedConfig.build.outDir)
+        : path.resolve(__dirname, 'dist');
+      const dstDir = path.join(outDir, 'wasm');
       fs.mkdirSync(dstDir, { recursive: true });
       for (const file of fs.readdirSync(WASM_SRC_DIR)) {
         fs.copyFileSync(path.join(WASM_SRC_DIR, file), path.join(dstDir, file));

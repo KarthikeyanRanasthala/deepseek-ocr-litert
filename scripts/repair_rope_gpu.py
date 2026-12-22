@@ -13,12 +13,16 @@ weights, writes a clean byte-identical copy (unless --strict is passed).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import math
 import mmap
+import os
 import shutil
 import struct
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 
 import flatbuffers
@@ -30,6 +34,26 @@ from litert_lm_builder import tflite_schema_py_generated as tfl
 
 
 LITERTLM_MAGIC = b"LITERTLM"
+
+
+@contextlib.contextmanager
+def _source_date_epoch_env(source_date_epoch: int | None):
+    if source_date_epoch is None:
+        yield
+        return
+    prev = os.environ.get("SOURCE_DATE_EPOCH")
+    os.environ["SOURCE_DATE_EPOCH"] = str(int(source_date_epoch))
+    try:
+        yield
+    finally:
+        if prev is None:
+            os.environ.pop("SOURCE_DATE_EPOCH", None)
+        else:
+            os.environ["SOURCE_DATE_EPOCH"] = prev
+
+
+def _atomic_tmp_path(dst: Path) -> Path:
+    return dst.with_name(f".{dst.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
 
 
 def _read_sections(mv: memoryview) -> list[tuple[int, int, int, dict[str, str]]]:
@@ -124,6 +148,19 @@ def inline_float_embedding_lookup_weights(
             raise ValueError(
                 f"External buffer {ext_id} range [{off}, {off + length}) exceeds weights blob ({len(weights_mv)} B)."
             )
+        packing = eb.packing.decode("utf-8", errors="replace") if isinstance(eb.packing, (bytes, bytearray)) else str(eb.packing or "")
+        if packing not in ("", "unpacked"):
+            raise ValueError(f"External buffer {ext_id} has unsupported packing {packing!r}; expected 'unpacked'.")
+        shape = [int(d) for d in (tensor.shape if tensor.shape is not None else [])]
+        if any(d <= 0 for d in shape):
+            raise ValueError(f"Invalid non-positive shape {shape} for FLOAT32 tensor sg{sg_idx}:t{weight_ti}.")
+        numel = math.prod(shape) if shape else 1
+        expected_bytes = numel * 4  # FLOAT32 = 4 bytes/element
+        if length != expected_bytes:
+            raise ValueError(
+                f"External buffer {ext_id} payload length {length} B != expected {expected_bytes} B "
+                f"for FLOAT32 tensor shape {shape}."
+            )
         raw = bytes(weights_mv[off : off + length])
         digest = hashlib.sha256(raw).hexdigest()
         if digest not in payload_to_buf_idx:
@@ -137,8 +174,17 @@ def inline_float_embedding_lookup_weights(
         tname = tensor.name.decode("utf-8", errors="replace") if isinstance(tensor.name, bytes) else str(tensor.name)
         repaired_names.append(f"sg{sg_idx}:t{weight_ti}:{tname} (ext_id={ext_id}, {length:,}B, sha256={digest[:12]})")
 
+    # Count remaining references across ALL subgraphs before pruning any ExternalBuffer descriptor
+    # so shared external buffers still referenced by another tensor are never left dangling.
+    still_referenced_eb_ids = {
+        int(getattr(t, "externalBuffer", 0) or 0)
+        for sg in (model.subgraphs or [])
+        for t in (sg.tensors or [])
+        if int(getattr(t, "externalBuffer", 0) or 0) != 0
+    }
+    prunable_eb_ids = removed_eb_ids - still_referenced_eb_ids
     model.externalBuffers = [
-        eb for eb in (model.externalBuffers or []) if int(eb.id) not in removed_eb_ids
+        eb for eb in (model.externalBuffers or []) if int(eb.id) not in prunable_eb_ids
     ]
 
     builder = flatbuffers.Builder(1024 * 1024)
@@ -147,7 +193,13 @@ def inline_float_embedding_lookup_weights(
     return bytes(builder.Output()), len(payload_to_buf_idx), repaired_names
 
 
-def repair_litertlm(src_path: Path, dst_path: Path, *, strict: bool = False) -> bool:
+def repair_litertlm(
+    src_path: Path,
+    dst_path: Path,
+    *,
+    strict: bool = False,
+    source_date_epoch: int | None = None,
+) -> bool:
     """Repairs `src_path` into `dst_path`. Returns True if modified, False if already clean (no-op)."""
     if not src_path.is_file():
         raise FileNotFoundError(f"Source bundle not found: {src_path}")
@@ -183,7 +235,13 @@ def repair_litertlm(src_path: Path, dst_path: Path, *, strict: bool = False) -> 
                 print("Source bundle already has zero externalized FLOAT32 EMBEDDING_LOOKUP tensors (idempotent no-op).")
                 if src_path.resolve() != dst_path.resolve():
                     dst_path.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(src_path, dst_path)
+                    tmp_copy = _atomic_tmp_path(dst_path)
+                    try:
+                        shutil.copyfile(src_path, tmp_copy)
+                        os.replace(tmp_copy, dst_path)
+                    except BaseException:
+                        tmp_copy.unlink(missing_ok=True)
+                        raise
                     print(f"Copied unchanged bundle to: {dst_path}")
                 return False
 
@@ -194,9 +252,23 @@ def repair_litertlm(src_path: Path, dst_path: Path, *, strict: bool = False) -> 
             for rn in repaired_names:
                 print(f"  - {rn}")
 
+            repaired_sha = hashlib.sha256(repaired_bytes).hexdigest()
+            sec_sig = "|".join(
+                f"{dt}:{e - b}:{items.get('model_type', '')}:{items.get('sha256', '')}"
+                for dt, b, e, items in sections
+            )
+            det_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"unlimited-svg:repair_rope:{repaired_sha}:{sec_sig}"))
+
             with tempfile.TemporaryDirectory(prefix="repair_rope_") as tmp:
                 tmp_dir = Path(tmp)
                 builder = litertlm_builder.LitertLmFileBuilder()
+                builder.add_system_metadata(
+                    litertlm_builder.Metadata(
+                        key="uuid",
+                        value=det_uuid,
+                        dtype=litertlm_builder.DType.STRING,
+                    )
+                )
                 builder.add_system_metadata(
                     litertlm_builder.Metadata(
                         key="RepairedFrom",
@@ -241,8 +313,15 @@ def repair_litertlm(src_path: Path, dst_path: Path, *, strict: bool = False) -> 
                         raise ValueError(f"Unexpected section type {dt} with items={items}")
 
                 dst_path.parent.mkdir(parents=True, exist_ok=True)
-                with dst_path.open("wb") as out_f:
-                    builder.build(out_f, weights_in_model_graph=True)
+                tmp_out = _atomic_tmp_path(dst_path)
+                try:
+                    with _source_date_epoch_env(source_date_epoch):
+                        with tmp_out.open("wb") as out_f:
+                            builder.build(out_f, weights_in_model_graph=True)
+                    os.replace(tmp_out, dst_path)
+                except BaseException:
+                    tmp_out.unlink(missing_ok=True)
+                    raise
         finally:
             if pd_weights_slice is not None:
                 pd_weights_slice.release()
@@ -270,8 +349,14 @@ def main() -> int:
         action="store_true",
         help="Fail instead of performing an idempotent no-op if no externalized Float32 EMBEDDING_LOOKUP weights exist.",
     )
+    parser.add_argument(
+        "--source-date-epoch",
+        type=int,
+        default=None,
+        help="Fixed Unix timestamp for deterministic whole-file .litertlm output (also honors SOURCE_DATE_EPOCH env var).",
+    )
     args = parser.parse_args()
-    repair_litertlm(args.src, args.dst, strict=args.strict)
+    repair_litertlm(args.src, args.dst, strict=args.strict, source_date_epoch=args.source_date_epoch)
     return 0
 
 

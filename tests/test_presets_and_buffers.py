@@ -37,7 +37,18 @@ BYTES_PER_ELEMENT = {
 
 
 def _audit_litertlm(path: Path) -> dict:
-    """Audits every section and active tensor buffer size in a `.litertlm` bundle."""
+    """Static logical active-buffer audit over every section in a `.litertlm` bundle.
+
+    Assumptions of this static estimate:
+      - Inspects signature-entry subgraphs only (nested subgraphs inside `STABLEHLO_COMPOSITE`
+        such as `odml.sdpa_transposed` fuse on GPU delegates and do not allocate standalone
+        GPU storage buffers).
+      - Externalized constants are sized directly via `model.ExternalBuffers(...)` so they
+        never fall through to dynamic activation FP16 halving.
+      - Inline and appended constants use their stored buffer byte lengths.
+      - Dynamic FP32 activations inside a `prefer_activation_type='fp16'` section are estimated
+        at 2 bytes/element (FP16 GPU storage).
+    """
     with path.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
         assert mm[:8] == b"LITERTLM", f"Bad magic in {path}"
         hdr_end = struct.unpack_from("<Q", mm, 24)[0]
@@ -83,16 +94,16 @@ def _audit_litertlm(path: Path) -> dict:
                     decoder_pref_act = pref_act
 
                 model = tfl.Model.GetRootAs(mm[begin:end], 0)
-                # Only signature-entry subgraphs allocate GPU buffers; nested subgraphs
-                # inside STABLEHLO_COMPOSITE (e.g., odml.sdpa_transposed) are fused by
-                # GPU delegates and never materialized as standalone GPU storage buffers.
+                eb_len_by_id = {
+                    int(model.ExternalBuffers(eb_i).Id()): int(model.ExternalBuffers(eb_i).Length())
+                    for eb_i in range(model.ExternalBuffersLength())
+                }
                 sig_sgs = {
                     model.SignatureDefs(s_i).SubgraphIndex()
                     for s_i in range(model.SignatureDefsLength())
                 } or {0}
                 for sg_i in sorted(sig_sgs):
                     sg = model.Subgraphs(sg_i)
-                    # Determine tensors actively used by at least one operator or I/O
                     used: set[int] = set()
                     for k in range(sg.InputsLength()):
                         used.add(sg.Inputs(k))
@@ -110,27 +121,30 @@ def _audit_litertlm(path: Path) -> dict:
                                 used.add(ti)
                     for ti in used:
                         t = sg.Tensors(ti)
-                        bpe = BYTES_PER_ELEMENT.get(t.Type(), 4.0)
-                        numel = 1
-                        for d_i in range(t.ShapeLength()):
-                            dim = t.Shape(d_i)
-                            if dim > 0:
-                                numel *= dim
-                        # Actual stored buffer bytes when inline constant; for externalized
-                        # constants (`offset > 0` or `size > 0`), use stored size; for dynamic
-                        # FP32 activations in a `prefer_activation_type=fp16` section, GPU
-                        # allocates FP16 (2 B/el).
+                        ext_id = int(t.ExternalBuffer())
                         buf = model.Buffers(t.Buffer())
                         buf_len = buf.DataLength() if buf is not None else 0
-                        ext_len = buf.Size() if buf is not None else 0
-                        is_const = buf_len > 0 or ext_len > 0
-                        if buf_len > 0:
+                        app_len = buf.Size() if buf is not None else 0
+
+                        if ext_id != 0 and ext_id in eb_len_by_id:
+                            nbytes = eb_len_by_id[ext_id]
+                            is_const = True
+                        elif buf_len > 0:
                             nbytes = buf_len
-                        elif ext_len > 0:
-                            nbytes = ext_len
+                            is_const = True
+                        elif app_len > 0:
+                            nbytes = app_len
+                            is_const = True
                         else:
+                            is_const = False
+                            bpe = BYTES_PER_ELEMENT.get(t.Type(), 4.0)
                             if pref_act == "fp16" and t.Type() == tfl.TensorType.FLOAT32:
                                 bpe = 2.0
+                            numel = 1
+                            for d_i in range(t.ShapeLength()):
+                                dim = t.Shape(d_i)
+                                if dim > 0:
+                                    numel *= dim
                             nbytes = int(numel * bpe)
                         if nbytes > max_active_bytes:
                             max_active_bytes = nbytes
@@ -176,6 +190,159 @@ def test_build_presets_definitions_and_2gib_guard(tmp_path: Path) -> None:
             moe_quant="int8_ch",
             weights_layout="all_inline",
         )
+
+
+def test_shared_preset_resolver_and_128mib_enforcement(tmp_path: Path) -> None:
+    """Shared resolve_preset_options applies browser/mobile defaults and rejects >128 MiB overrides."""
+    # Python API preset='browser' applies all browser defaults consistently
+    b_opts = builder_mod.resolve_preset_options(preset="browser")
+    assert b_opts["weights_layout"] == "all_inline"
+    assert b_opts["vocab_quant"] == "int4_b32"
+    assert b_opts["vision_chunk_h"] == 2
+    assert b_opts["enforce_max_buffer_128mib"] is True
+
+    # Calling build_standalone_unlimited_svg(..., preset="browser", ...) enforces 128 MiB rules BEFORE touching checkpoint
+    with pytest.raises(ValueError, match="128 MiB"):
+        builder_mod.build_standalone_unlimited_svg(
+            tmp_path,
+            tmp_path / "out.litertlm",
+            preset="browser",
+            max_seq_len=32768,
+        )
+    with pytest.raises(ValueError, match="128 MiB"):
+        builder_mod.build_standalone_unlimited_svg(
+            tmp_path,
+            tmp_path / "out.litertlm",
+            enforce_max_buffer_128mib=True,
+            max_seq_len=32768,
+        )
+    with pytest.raises(ValueError, match="128 MiB"):
+        builder_mod.build_standalone_unlimited_svg(
+            tmp_path,
+            tmp_path / "out.litertlm",
+            enforce_max_buffer_128mib=True,
+            vision_act_dtype="fp32",
+        )
+    with pytest.raises(ValueError, match="128 MiB"):
+        builder_mod.build_standalone_unlimited_svg(
+            tmp_path,
+            tmp_path / "out.litertlm",
+            preset="mobile",
+            vocab_quant="int8_ch",
+        )
+    with pytest.raises(ValueError, match="128 MiB"):
+        builder_mod.build_standalone_unlimited_svg(
+            tmp_path,
+            tmp_path / "out.litertlm",
+            enforce_max_buffer_128mib=True,
+            vision_chunk_h=4,
+        )
+
+    # split_int8 is compatible with 128 MiB (lm_head split INT8 <=79 MiB, embed_tokens INT4-b32 <=79 MiB)
+    sp_opts = builder_mod.resolve_preset_options(preset="mobile", vocab_quant="split_int8")
+    assert sp_opts["vocab_quant"] == "split_int8"
+    assert sp_opts["enforce_max_buffer_128mib"] is True
+
+
+def test_checkpoint_fingerprinted_atomic_cache_isolation_and_sidecar_verification(tmp_path: Path) -> None:
+    """Two distinct synthetic checkpoints get distinct cache namespaces and detect sidecar tampering."""
+    from safetensors.torch import save_file
+
+    ckpt_a = tmp_path / "ckpt_a"
+    ckpt_b = tmp_path / "ckpt_b"
+    ckpt_c = tmp_path / "ckpt_c"
+    for d in (ckpt_a, ckpt_b, ckpt_c):
+        d.mkdir()
+
+    # Same schema & size, different weight contents
+    st_a = ckpt_a / "model-00001-of-000001.safetensors"
+    st_b = ckpt_b / "model-00001-of-000001.safetensors"
+    st_c = ckpt_c / "model-00001-of-000001.safetensors"
+    save_file({"w": torch.zeros((16, 16), dtype=torch.float32)}, str(st_a))
+    save_file({"w": torch.ones((16, 16), dtype=torch.float32)}, str(st_b))
+    # Different schema/shape
+    save_file({"w_other": torch.zeros((8, 8), dtype=torch.float32)}, str(st_c))
+
+    fp_a = builder_mod.compute_checkpoint_fingerprint(st_a)
+    fp_b = builder_mod.compute_checkpoint_fingerprint(st_b)
+    fp_c = builder_mod.compute_checkpoint_fingerprint(st_c)
+    assert fp_a != fp_b, "Distinct weight payloads with identical schema collided in checkpoint fingerprint"
+    assert fp_a != fp_c and fp_b != fp_c
+    # Deterministic on repeated call
+    assert builder_mod.compute_checkpoint_fingerprint(st_a) == fp_a
+
+    # Verify atomic cache commit + sidecar isolation under <fp[:16]>_<EXPORTER_CACHE_VER>
+    cache_root = tmp_path / "cache"
+    ns_a = cache_root / f"{fp_a[:16]}_{builder_mod.EXPORTER_CACHE_VER}"
+    ns_b = cache_root / f"{fp_b[:16]}_{builder_mod.EXPORTER_CACHE_VER}"
+    assert ns_a != ns_b
+
+    stage_a = tmp_path / "stage_a.tflite"
+    stage_b = tmp_path / "stage_b.tflite"
+    stage_a.write_bytes(b"TFL3_PAYLOAD_A")
+    stage_b.write_bytes(b"TFL3_PAYLOAD_B")
+
+    dst_a = ns_a / "vision_adapter.tflite"
+    dst_b = ns_b / "vision_adapter.tflite"
+    builder_mod._commit_atomic_cache_file(stage_a, dst_a)
+    builder_mod._commit_atomic_cache_file(stage_b, dst_b)
+
+    assert builder_mod._verify_cached_file(dst_a) is True
+    assert builder_mod._verify_cached_file(dst_b) is True
+    assert dst_a.read_bytes() == b"TFL3_PAYLOAD_A"
+    assert dst_b.read_bytes() == b"TFL3_PAYLOAD_B"
+
+    # Tampering with cached file MUST fail sidecar verification
+    dst_a.write_bytes(b"CORRUPTED_DATA")
+    assert builder_mod._verify_cached_file(dst_a) is False
+    # Missing sidecar MUST fail verification
+    builder_mod._sidecar_sha256_path(dst_b).unlink()
+    assert builder_mod._verify_cached_file(dst_b) is False
+
+
+def test_audit_tflite_active_buffers_counts_external_buffers_without_fp16_halving(tmp_path: Path) -> None:
+    """Externalized FP32 constants in an fp16-activation section must be audited at full ExternalBuffer.Length()."""
+    import flatbuffers
+
+    model = tfl.ModelT()
+    model.version = 3
+    oc = tfl.OperatorCodeT()
+    oc.builtinCode = tfl.BuiltinOperator.ADD
+    oc.deprecatedBuiltinCode = tfl.BuiltinOperator.ADD
+    model.operatorCodes = [oc]
+    model.buffers = [tfl.BufferT()]
+    g0 = tfl.ExternalBufferGroupT(); g0.name = ""
+    g1 = tfl.ExternalBufferGroupT(); g1.name = "tflite_weights"
+    model.externalBufferGroups = [g0, g1]
+    eb = tfl.ExternalBufferT()
+    eb.id = (1 << 31) | 1
+    eb.group = 1
+    eb.offset = 0
+    eb.length = 4096  # Exact externalized byte length (NOT halved to 2048!)
+    eb.packing = "unpacked"
+    model.externalBuffers = [eb]
+
+    sg = tfl.SubGraphT()
+    t_in = tfl.TensorT(); t_in.name = "x"; t_in.shape = [1024]; t_in.type = tfl.TensorType.FLOAT32; t_in.buffer = 0
+    t_ext = tfl.TensorT(); t_ext.name = "ext_const"; t_ext.shape = [1024]; t_ext.type = tfl.TensorType.FLOAT32; t_ext.buffer = 0; t_ext.externalBuffer = eb.id
+    t_out = tfl.TensorT(); t_out.name = "y"; t_out.shape = [1024]; t_out.type = tfl.TensorType.FLOAT32; t_out.buffer = 0
+    sg.tensors = [t_in, t_ext, t_out]
+    sg.inputs = [0]; sg.outputs = [2]
+    op = tfl.OperatorT(); op.opcodeIndex = 0; op.inputs = [0, 1]; op.outputs = [2]
+    sg.operators = [op]
+    model.subgraphs = [sg]
+
+    b = flatbuffers.Builder(1024)
+    b.Finish(model.Pack(b), file_identifier=b"TFL3")
+    p = tmp_path / "ext_test.tflite"
+    p.write_bytes(bytes(b.Output()))
+
+    # Even with prefer_activation_type='fp16', externalized constant MUST report 4096 B (not 2048 B)
+    aud = builder_mod.audit_tflite_active_buffers(
+        p, model_type="tf_lite_vision_encoder", prefer_activation_type="fp16", max_buffer_bytes=3000
+    )
+    assert aud["max_active_bytes"] == 4096
+    assert len(aud["violations"]) == 1 and "const=True" in aud["violations"][0][0]
 
 
 def test_split_lm_head_matches_standard_lm_head() -> None:
@@ -243,7 +410,9 @@ def test_m7_preset_artifacts_respect_128mib_and_layout_invariants(
     assert audit["llm_max_num_tokens"] == expected_ctx
     assert audit["decoder_pref_act"] == "fp32", "Decoder must never override prefer_activation_type to fp16"
     assert audit["over_128mib"] == [], f"Buffers > 128 MiB found: {audit['over_128mib']}"
-    assert audit["max_active_mib"] <= 128.0
+    assert audit["max_active_mib"] <= 96.0, (
+        f"Static active-tensor ceiling exceeded 96.0 MiB: {audit['max_active_mib']:.2f} MiB ({audit['max_active_desc']})"
+    )
 
     for mtype, sz in audit["tflite_model_sizes"].items():
         assert sz < builder_mod.FLATBUFFER_MAX_BYTES, f"{mtype} exceeds 2 GiB FlatBuffer ceiling ({sz} B)"

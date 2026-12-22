@@ -27,12 +27,11 @@ Minimal Kotlin Android test harness calling Google's official **`com.google.ai.e
    ```sh
    ./scripts/run_android_device_bench.sh --probe-only
    ```
-4. Build the APK (note: `litertlm-android:0.21.0` ships Java 25 classfile bytecode + Kotlin `2.4.0` metadata, so `build.gradle.kts` pins Kotlin `2.4.0`, R8 `9.6.3`, and `buildToolsVersion = "36.0.0"` under AGP 8.9.1 / Gradle 8.11.1 / JDK 17):
+4. Build the APK from the repository root (note: this sample does not bundle a Gradle wrapper, so install **Gradle 8.11.1** with **JDK 17** on your `PATH`; `litertlm-android:0.21.0` ships Java 25 classfile bytecode + Kotlin `2.4.0` metadata, so `build.gradle.kts` pins Kotlin `2.4.0`, R8 `9.6.3`, and `buildToolsVersion = "36.0.0"` under AGP 8.9.1):
    ```sh
-   cd examples/android
-   gradle :app:assembleDebug
+   gradle -p examples/android :app:assembleDebug
    ```
-5. Stage the model into app-private UFS storage (`filesDir`), install the APK, and run CPU → GPU benchmarks with delegate fallback auditing:
+5. Stage the model into app-private UFS storage (`filesDir`), install the APK, and run CPU → GPU benchmarks with delegate fallback auditing (`--backends` defaults to `cpu,gpu`; `npu` is opt-in only via `--backends cpu,gpu,npu`, and pass `--serial <id>` when multiple devices are connected):
    ```sh
    ./scripts/run_android_device_bench.sh \
      --model artifacts/unlimited-svg-m7-mobile-4k-int4_b32.litertlm \

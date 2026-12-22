@@ -15,11 +15,14 @@ from deepseek_ocr_litert.parity import compute_parity_metrics
 from deepseek_ocr_litert.vision_encoder import (
     DeepEncoderVisionAdapter,
     DeepEncoderVisionEncoder,
+    SAMGlobalBlock,
+    SAMLocalBlock,
     UnlimitedSVGEmbedder,
     compute_sam_rel_pos_1d,
     compute_sam_rel_pos_table,
     interpolate_clip_abs_pos,
     interpolate_sam_abs_pos,
+    quick_gelu,
 )
 from deepseek_ocr_litert.vision_export import (
     compress_large_fp32_constants_to_fp16_dequant,
@@ -103,19 +106,216 @@ def test_fp16_dequant_constant_compression_and_dfs_schedule():
     with tempfile.TemporaryDirectory() as td:
         p32 = Path(td) / "m32.tflite"
         p16 = Path(td) / "m16.tflite"
-        pdfs = Path(td) / "mdfs.tflite"
         export_module_to_tflite(m, (x,), p32)
         cinfo = compress_large_fp32_constants_to_fp16_dequant(p32, p16, min_bytes=500_000)
         assert cinfo["converted_count"] == 1
         assert p16.stat().st_size < p32.stat().st_size * 0.6
-        schedule_ops_dfs_low_memory(p16, pdfs)
-        ginfo = inspect_tflite_graph(pdfs)
+        ginfo = inspect_tflite_graph(p16)
         assert "CAST" not in ginfo["operator_counts"]
         assert ginfo["operator_counts"].get("DEQUANTIZE", 0) == 1
-        res = run_compiled_model(pdfs, [x.numpy()], backend="gpu", enforce_f32=True, warmup=0, iters=1)
+        res = run_compiled_model(p16, [x.numpy()], backend="gpu", enforce_f32=True, warmup=0, iters=1)
         assert res.is_fully_accelerated
         pm = compute_parity_metrics(ref, res.outputs[0])
         assert pm.cosine_sim > 0.999999
+
+    # Multi-branch interleaved graph guarantees DFS scheduler actually reorders ops (moved_ops > 0)
+    # while preserving exact numerical output.
+    class MultiBranchInterleaved(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            g = torch.Generator().manual_seed(13)
+            self.register_buffer("c0", torch.randn((1, 16, 16), generator=g))
+            self.register_buffer("c1", torch.randn((1, 16, 16), generator=g))
+            self.register_buffer("c2", torch.randn((1, 16, 16), generator=g))
+
+        def forward(self, inp):
+            a0 = inp + self.c0
+            b0 = inp * self.c1
+            d0 = inp - self.c2
+            a1 = torch.relu(a0)
+            b1 = torch.relu(b0)
+            d1 = torch.relu(d0)
+            a2 = a1 * 2.0
+            b2 = b1 + 3.0
+            d2 = d1 * 4.0
+            return a2 + b2 + d2
+
+    mb = MultiBranchInterleaved().eval()
+    xm = torch.randn(1, 16, 16)
+    with torch.no_grad():
+        ref_mb = mb(xm).numpy()
+
+    with tempfile.TemporaryDirectory() as td:
+        p_in = Path(td) / "mb.tflite"
+        p_dfs = Path(td) / "mb_dfs.tflite"
+        export_module_to_tflite(mb, (xm,), p_in)
+        sinfo = schedule_ops_dfs_low_memory(p_in, p_dfs)
+        assert sinfo["moved_ops"] > 0, f"Expected DFS scheduler to reorder multi-branch ops, got {sinfo}"
+        res_mb = run_compiled_model(p_dfs, [xm.numpy()], backend="gpu", enforce_f32=True, warmup=0, iters=1)
+        assert res_mb.is_fully_accelerated
+        pm_mb = compute_parity_metrics(ref_mb, res_mb.outputs[0])
+        assert pm_mb.max_abs_err < 1e-5
+        assert pm_mb.cosine_sim > 0.9999999
+
+
+def test_fp16_dequant_restricts_consumers_and_rejects_overflow(tmp_path: Path):
+    """Non-elementwise consumers (CONV_2D, EMBEDDING_LOOKUP) are skipped, and FP16 overflow raises ValueError."""
+    # 1. EMBEDDING_LOOKUP constant MUST NOT be converted
+    class TinyEmbed(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.register_buffer("table", torch.randn(512, 128))
+        def forward(self, idx):
+            return torch.nn.functional.embedding(idx, self.table)
+
+    em = TinyEmbed().eval()
+    e_in = torch.tensor([[0, 1]], dtype=torch.int32)
+    p_em = tmp_path / "embed.tflite"
+    p_em_out = tmp_path / "embed_c.tflite"
+    export_module_to_tflite(em, (e_in,), p_em)
+    c_em = compress_large_fp32_constants_to_fp16_dequant(p_em, p_em_out, min_bytes=100_000)
+    assert c_em["converted_count"] == 0, f"EMBEDDING_LOOKUP constant should never be converted: {c_em}"
+
+    # 2. CONV_2D filter constant MUST NOT be converted
+    class TinyConv(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = torch.nn.Conv2d(32, 64, kernel_size=3, padding=1, bias=False)
+        def forward(self, x):
+            return self.conv(x)
+
+    cm_mod = TinyConv().eval()
+    c_in = torch.randn(1, 32, 8, 8)
+    p_cv = tmp_path / "conv.tflite"
+    p_cv_out = tmp_path / "conv_c.tflite"
+    export_module_to_tflite(cm_mod, (c_in,), p_cv)
+    c_cv = compress_large_fp32_constants_to_fp16_dequant(p_cv, p_cv_out, min_bytes=16_000)
+    assert c_cv["converted_count"] == 0, f"CONV_2D constant should never be converted: {c_cv}"
+
+    # 3. Elementwise ADD constant overflowing FP16 (>65504) MUST raise ValueError
+    class OverflowAdd(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            buf = torch.randn(1, 32, 32, 64)
+            buf[0, 0, 0, 0] = 1e5
+            self.register_buffer("big_pos", buf)
+        def forward(self, x):
+            return x + self.big_pos
+
+    om = OverflowAdd().eval()
+    o_in = torch.randn(1, 32, 32, 64)
+    p_ov = tmp_path / "overflow.tflite"
+    export_module_to_tflite(om, (o_in,), p_ov)
+    with pytest.raises(ValueError, match="non-finite"):
+        compress_large_fp32_constants_to_fp16_dequant(p_ov, tmp_path / "overflow_c.tflite", min_bytes=100_000)
+
+
+def test_synthetic_deepencoder_embedder_fp32_parity_and_sam_modes():
+    """Fast (<2s) zero-artifact unit test of DeepEncoderVisionEncoder, UnlimitedSVGEmbedder,
+    and exact mathematical equivalence of all 3 SAM attention modes (bmm, sdpa_mask, sdpa_aug).
+    """
+    torch.manual_seed(2026)
+
+    # 1. All 3 SAM attention modes must agree on BOTH padded SAMLocalBlock and SAMGlobalBlock
+    h_loc = torch.randn(1, 6, 6, 64)  # grid=6 with window=4 exercises non-zero padding (pad=2)
+    rp_loc_h = torch.randn(7, 32) * 0.1
+    rp_loc_w = torch.randn(7, 32) * 0.1
+    loc_bmm = SAMLocalBlock(dim=64, num_heads=2, window_size=4, grid_size=6, attn_mode="bmm").eval()
+    loc_bmm.set_rel_pos(rp_loc_h, rp_loc_w)
+    loc_sd = {k: v for k, v in loc_bmm.state_dict().items() if k in ("norm1.weight", "norm1.bias", "qkv.weight", "qkv.bias", "proj.weight", "proj.bias", "norm2.weight", "norm2.bias", "mlp.lin1.weight", "mlp.lin1.bias", "mlp.lin2.weight", "mlp.lin2.bias")}
+    with torch.no_grad():
+        ref_loc = loc_bmm(h_loc).numpy()
+    for mode in ("sdpa_mask", "sdpa_aug"):
+        alt = SAMLocalBlock(dim=64, num_heads=2, window_size=4, grid_size=6, attn_mode=mode).eval()
+        alt.load_state_dict(loc_sd, strict=False)
+        alt.set_rel_pos(rp_loc_h, rp_loc_w)
+        with torch.no_grad():
+            pm = compute_parity_metrics(ref_loc, alt(h_loc).numpy())
+        assert pm.max_abs_err < 1e-5, f"SAMLocalBlock mode={mode} diverged from bmm: {pm}"
+
+    h_glob = torch.randn(1, 4, 4, 64)
+    rp_glob_h = torch.randn(7, 32) * 0.1
+    rp_glob_w = torch.randn(7, 32) * 0.1
+    glob_bmm = SAMGlobalBlock(dim=64, num_heads=2, grid_size=4, chunk_h=2, attn_mode="bmm", pv_tiles=4).eval()
+    glob_bmm.set_rel_pos(rp_glob_h, rp_glob_w)
+    glob_sd = {k: v for k, v in glob_bmm.state_dict().items() if k in ("norm1.weight", "norm1.bias", "qkv.weight", "qkv.bias", "proj.weight", "proj.bias", "norm2.weight", "norm2.bias", "mlp.lin1.weight", "mlp.lin1.bias", "mlp.lin2.weight", "mlp.lin2.bias")}
+    with torch.no_grad():
+        ref_glob = glob_bmm(h_glob).numpy()
+    for mode in ("sdpa_mask", "sdpa_aug"):
+        alt = SAMGlobalBlock(dim=64, num_heads=2, grid_size=4, chunk_h=2, attn_mode=mode, pv_tiles=4).eval()
+        alt.load_state_dict(glob_sd, strict=False)
+        alt.set_rel_pos(rp_glob_h, rp_glob_w)
+        with torch.no_grad():
+            pm = compute_parity_metrics(ref_glob, alt(h_glob).numpy())
+        assert pm.max_abs_err < 1e-5, f"SAMGlobalBlock mode={mode} diverged from bmm: {pm}"
+
+    # 2. Full DeepEncoderVisionEncoder(image_size=64) vs independent pure-PyTorch reference
+    enc = DeepEncoderVisionEncoder(image_size=64, global_chunk_h=2, pv_tiles=4, use_clip_sdpa=True).eval()
+    with torch.no_grad():
+        for p in enc.parameters():
+            p.normal_(0.0, 0.02)
+        enc.sam_patch.pos_embed.normal_(0.0, 0.02)
+        enc.clip.class_embedding.normal_(0.0, 0.02)
+        enc.clip.pos_embed.normal_(0.0, 0.02)
+        for i, blk in enumerate(enc.sam_blocks):
+            if i in enc.GLOBAL_ATTN_INDEXES:
+                blk.set_rel_pos(torch.randn(7, 64) * 0.02, torch.randn(7, 64) * 0.02)
+            else:
+                blk.set_rel_pos(torch.randn(27, 64) * 0.02, torch.randn(27, 64) * 0.02)
+
+    img = torch.rand(1, 64, 64, 3)
+
+    # Independent pure-PyTorch reference forward using raw F.* ops (not calling enc.forward)
+    with torch.no_grad():
+        out_enc = enc(img).numpy()
+        # Independent check of SAM patch -> SAM blocks -> SAM neck -> CLIP (no SDPA) -> concat -> projector
+        x_in = (img * 2.0 - 1.0).permute(0, 3, 1, 2)
+        h = torch.nn.functional.conv2d(x_in, enc.sam_patch.proj.weight, enc.sam_patch.proj.bias, stride=16)
+        h = h.permute(0, 2, 3, 1) + enc.sam_patch.pos_embed
+        for blk in enc.sam_blocks:
+            h = blk(h)
+        # Independent SAM neck (NCHW convs + channel LN)
+        hn = torch.nn.functional.conv2d(h.permute(0, 3, 1, 2), enc.sam_neck.neck_0.weight).permute(0, 2, 3, 1)
+        hn = torch.nn.functional.layer_norm(hn, (256,), enc.sam_neck.neck_1.norm.weight, enc.sam_neck.neck_1.norm.bias, 1e-6)
+        hn = torch.nn.functional.conv2d(hn.permute(0, 3, 1, 2), enc.sam_neck.neck_2.weight, padding=1).permute(0, 2, 3, 1)
+        hn = torch.nn.functional.layer_norm(hn, (256,), enc.sam_neck.neck_3.norm.weight, enc.sam_neck.neck_3.norm.bias, 1e-6)
+        hn = torch.nn.functional.conv2d(hn.permute(0, 3, 1, 2), enc.sam_neck.net_2.weight, stride=2, padding=1)
+        hn = torch.nn.functional.conv2d(hn, enc.sam_neck.net_3.weight, stride=2, padding=1)
+        sam_flat_ref = hn.permute(0, 2, 3, 1).reshape(1, -1, 1024)
+
+        # Independent CLIP forward (explicit matmul attention + quick_gelu)
+        xc = torch.cat([enc.clip.class_embedding, sam_flat_ref], dim=1) + enc.clip.pos_embed
+        xc = torch.nn.functional.layer_norm(xc, (1024,), enc.clip.pre_layrnorm.weight, enc.clip.pre_layrnorm.bias, 1e-5)
+        for cl in enc.clip.layers:
+            ln1 = torch.nn.functional.layer_norm(xc, (1024,), cl.layer_norm1.weight, cl.layer_norm1.bias, 1e-5)
+            qkv = torch.nn.functional.linear(ln1, cl.qkv_proj.weight, cl.qkv_proj.bias)
+            q, k, v = qkv.chunk(3, dim=-1)
+            q = q.reshape(1, -1, 16, 64).permute(0, 2, 1, 3)
+            k = k.reshape(1, -1, 16, 64).permute(0, 2, 1, 3)
+            v = v.reshape(1, -1, 16, 64).permute(0, 2, 1, 3)
+            attn = torch.softmax((q @ k.transpose(-1, -2)) * (64**-0.5), dim=-1) @ v
+            attn = attn.permute(0, 2, 1, 3).reshape(1, -1, 1024)
+            xc = xc + torch.nn.functional.linear(attn, cl.out_proj.weight, cl.out_proj.bias)
+            ln2 = torch.nn.functional.layer_norm(xc, (1024,), cl.layer_norm2.weight, cl.layer_norm2.bias, 1e-5)
+            mlp_h = quick_gelu(torch.nn.functional.linear(ln2, cl.fc1.weight, cl.fc1.bias))
+            xc = xc + torch.nn.functional.linear(mlp_h, cl.fc2.weight, cl.fc2.bias)
+        comb_ref = torch.cat([xc[:, 1:, :], sam_flat_ref], dim=-1)
+        ref_out = torch.nn.functional.linear(comb_ref, enc.projector.weight, enc.projector.bias).numpy()
+
+    assert out_enc.shape == (1, 1, 1280)
+    pm_enc = compute_parity_metrics(ref_out, out_enc)
+    assert pm_enc.nan_count == 0 and pm_enc.inf_count == 0
+    assert pm_enc.max_abs_err < 1e-4, f"DeepEncoder synthetic FP32 mismatch: {pm_enc}"
+    assert pm_enc.cosine_sim > 0.999999
+
+    # 3. UnlimitedSVGEmbedder exact parity against F.embedding
+    emb = UnlimitedSVGEmbedder(vocab_size=32, hidden_size=1280).eval()
+    with torch.no_grad():
+        emb.embed_tokens.weight.normal_(0.0, 0.05)
+        toks = torch.tensor([[0, 5, 17, 31]], dtype=torch.int32)
+        y_emb = emb(toks).numpy()
+        y_ref = torch.nn.functional.embedding(toks.long(), emb.embed_tokens.weight).numpy()
+    np.testing.assert_array_equal(y_emb, y_ref)
 
 
 def test_llm_metadata_proto_builder_context_profiles():
@@ -139,7 +339,8 @@ def test_llm_metadata_proto_builder_context_profiles():
 def test_exported_fp16_vision_encoder_parity_against_baidu_reference():
     from PIL import Image, ImageOps
 
-    img = ImageOps.exif_transpose(Image.open("tests/fixtures/play_icon.png")).convert("RGB")
+    with Image.open("tests/fixtures/play_icon.png") as raw_img:
+        img = ImageOps.exif_transpose(raw_img).convert("RGB")
     img = ImageOps.pad(img, (2048, 2048), method=Image.Resampling.BICUBIC, color=(127, 127, 127))
     img01 = (np.asarray(img, dtype=np.float32) / 255.0)[None, ...].copy()
 

@@ -30,8 +30,29 @@ def _strip_ns(tag: str) -> str:
     return tag.rsplit("}", 1)[-1] if "}" in tag else tag
 
 
-def detect_repetition(text: str, window_tokens: int = 80, ngram_size: int = 3) -> tuple[bool, float]:
-    """Detects degenerate token repetition loops (e.g., FP16 '"1 1 1..."' or '"80 80..."').
+def _has_drawable_outside_defs(el: ET.Element) -> bool:
+    """Returns True if `el` or any descendant outside `<defs>` is a drawable SVG tag."""
+    tag = _strip_ns(el.tag)
+    if tag == "defs":
+        return False
+    if tag in _DRAWABLE_TAGS:
+        return True
+    return any(_has_drawable_outside_defs(child) for child in el)
+
+
+def detect_repetition(
+    text: str,
+    window_tokens: int = 80,
+    ngram_size: int = 4,
+    threshold: float = 0.80,
+) -> tuple[bool, float]:
+    """Detects degenerate periodic repetition loops of any period P >= 1.
+
+    Uses unique n-gram coverage (`repeat_ratio = 1 - unique_ngrams / total_ngrams`) over
+    multi-scale sliding windows (including the exact tail window where degeneration locks in).
+    Catches 1-token (`"1 1 ..."`), 2-token (`"1 0 1 0 ..."`), 3-token (`"L 1 2 L 1 2 ..."`),
+    and full element loops (`"<rect .../><rect .../>"`) while preserving 0 false positives on
+    legitimate complex SVGs whose coordinates vary across repeated shapes.
 
     Returns (is_repetitive, max_repeat_ratio).
     """
@@ -39,29 +60,35 @@ def detect_repetition(text: str, window_tokens: int = 80, ngram_size: int = 3) -
     if len(tokens) < max(window_tokens, ngram_size * 4):
         return False, 0.0
 
-    # Check tail window (where degeneration typically locks in) as well as full sequence.
-    segments = [tokens[-window_tokens:], tokens]
+    # Multi-scale windows catch both short token cycles (P=1..12 over w=80) and longer
+    # element-level cycles (P=12..45 over w=160..240) without false positives on real SVGs.
+    raw_specs = [
+        (window_tokens, ngram_size),
+        (max(window_tokens, 160), max(ngram_size, 4)),
+        (max(window_tokens, 240), max(ngram_size, 5)),
+    ]
+    window_specs: list[tuple[int, int]] = []
+    for spec in raw_specs:
+        if spec not in window_specs and len(tokens) >= max(spec[0], spec[1] * 4):
+            window_specs.append(spec)
+
     max_ratio = 0.0
-    for seg in segments:
-        if len(seg) < ngram_size * 3:
-            continue
-        # 1-gram dominance (e.g. "1 1 1 1 ..." or "80 80 80 ...")
-        counts_1: dict[str, int] = {}
-        for tok in seg:
-            counts_1[tok] = counts_1.get(tok, 0) + 1
-        top1_ratio = max(counts_1.values()) / len(seg)
-        max_ratio = max(max_ratio, top1_ratio)
+    n_tok = len(tokens)
+    for w, n in window_specs:
+        stride = max(1, w // 2)
+        starts = list(range(0, n_tok - w + 1, stride))
+        tail_start = n_tok - w
+        if not starts or starts[-1] != tail_start:
+            starts.append(tail_start)
+        for s in starts:
+            seg = tokens[s : s + w]
+            total_ngrams = w - n + 1
+            unique_ngrams = len({tuple(seg[i : i + n]) for i in range(total_ngrams)})
+            repeat_ratio = 1.0 - (unique_ngrams / total_ngrams)
+            if repeat_ratio > max_ratio:
+                max_ratio = repeat_ratio
 
-        # N-gram dominance (catches 2-token or 3-token cycles like "1 0 1 0 ..." or "L 0 0 L 0 0 ...")
-        ngrams = [tuple(seg[i : i + ngram_size]) for i in range(len(seg) - ngram_size + 1)]
-        counts_n: dict[tuple[str, ...], int] = {}
-        for ng in ngrams:
-            counts_n[ng] = counts_n.get(ng, 0) + 1
-        topn_ratio = max(counts_n.values()) / len(ngrams)
-        max_ratio = max(max_ratio, topn_ratio)
-
-    # Normal SVGs have low single-token/3-gram dominance; degenerate loops exceed 0.60+.
-    return max_ratio >= 0.55, round(max_ratio, 4)
+    return max_ratio >= threshold, round(max_ratio, 4)
 
 
 def validate_svg_generation(
@@ -75,16 +102,17 @@ def validate_svg_generation(
     errors: list[str] = []
     is_rep, rep_ratio = detect_repetition(raw_text)
     if is_rep:
-        errors.append(f"Degenerate repetitive output detected (dominance ratio={rep_ratio:.3f}).")
+        errors.append(f"Degenerate repetitive output detected (repeat ratio={rep_ratio:.3f}).")
 
     hit_cap = False
     if output_tokens is not None and max_output_tokens is not None and output_tokens >= max_output_tokens:
         hit_cap = True
         errors.append(f"Output hit max_output_tokens cap ({output_tokens}/{max_output_tokens}).")
 
-    match = re.search(r"<svg\b.*?</svg>", raw_text, flags=re.DOTALL)
+    # Match from first `<svg\b` to last `</svg>` so valid nested `<svg>` elements are preserved intact.
+    match = re.search(r"<svg\b.*</svg\s*>", raw_text, flags=re.DOTALL | re.IGNORECASE)
     if not match:
-        if "<svg" in raw_text:
+        if re.search(r"<svg\b", raw_text, flags=re.IGNORECASE):
             errors.append("Premature termination: found '<svg' without closing '</svg>'.")
         else:
             errors.append("Missing '<svg>...</svg>' root element.")
@@ -108,19 +136,21 @@ def validate_svg_generation(
     xml_valid = False
     has_drawable = False
     elem_count = 0
-    try:
-        root = ET.fromstring(svg)
-        if _strip_ns(root.tag) != "svg":
-            errors.append(f"XML root tag is '{root.tag}', expected 'svg'.")
-        else:
-            xml_valid = True
-        all_elems = list(root.iter())
-        elem_count = len(all_elems)
-        has_drawable = any(_strip_ns(el.tag) in _DRAWABLE_TAGS for el in all_elems)
-        if not has_drawable:
-            errors.append("SVG contains no drawable elements (path/rect/circle/etc.).")
-    except ET.ParseError as exc:
-        errors.append(f"Invalid XML: {exc}")
+    if re.search(r"<!\s*(DOCTYPE|ENTITY)\b", raw_text, flags=re.IGNORECASE):
+        errors.append("Disallowed XML declaration (<!DOCTYPE / <!ENTITY>) rejected.")
+    else:
+        try:
+            root = ET.fromstring(svg)
+            if _strip_ns(root.tag) != "svg":
+                errors.append(f"XML root tag is '{root.tag}', expected 'svg'.")
+            else:
+                xml_valid = True
+            elem_count = sum(1 for _ in root.iter())
+            has_drawable = _has_drawable_outside_defs(root)
+            if not has_drawable:
+                errors.append("SVG contains no drawable elements outside <defs> (path/rect/circle/etc.).")
+        except ET.ParseError as exc:
+            errors.append(f"Invalid XML: {exc}")
 
     return SvgValidationReport(
         valid=(len(errors) == 0),

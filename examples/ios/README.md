@@ -16,7 +16,7 @@ Minimal Swift/iOS test app calling Google's official **`CLiteRTLM.xcframework`**
 ## Verified Physical iPhone 15 Results (`CLiteRTLM v0.21.0`, Metal GPU, 0 CPU Fallback)
 
 - **Artifact:** `unlimited-svg-m7-mobile-4k-int4_b32.litertlm` (`2.734 GB`, `max_active_buffer <= 96 MiB`)
-- **Warm Engine Init (`--no-residency`):** `0.715 s`
+- **Warm-Cache Engine Init (`--no-residency`):** `0.715 s` *(measured after the Metal shader/pipeline cache in `Caches/litert_cache_gpu` is populated; first cold-compile launch on a fresh install takes longer while Metal shaders compile on-device)*
 - **Repeated 2/2 Inference (`play_icon.png`):**
   - Iter 1: **323.6 tok/s** prefill, **11.63 tok/s** decode, `54.65 s` wall time, `2,327 MiB` `phys_footprint`, `1,768 MiB` free, `thermal = 0 → 0`, valid 521-char XML SVG (**`SSIM = 0.9935` / `33.33 dB`**)
   - Iter 2: **271.4 tok/s** prefill, **4.06 tok/s** decode (sustained clock step-down while thermal status stayed `0`), `2,328 MiB` `phys_footprint` (`+1 MiB` drift), byte-identical valid XML SVG (**`SSIM = 0.9935` / `33.33 dB`**)
@@ -30,12 +30,19 @@ Minimal Swift/iOS test app calling Google's official **`CLiteRTLM.xcframework`**
      --out artifacts/unlimited-svg-m7-mobile-4k-int4_b32.litertlm
    ```
 2. Download stock `CLiteRTLM.xcframework.zip` (`v0.21.0`) from `google-ai-edge/LiteRT-LM` releases and place `CLiteRTLM.xcframework` into `examples/ios/Frameworks/` (or pass `--xcfw` / `CLITERTLM_XCFW` to `scripts/run_ios_device_bench.sh`).
-3. Build, sign, install, and run on your connected iPhone 15 via `xcodebuild` + `xcrun devicectl`:
+3. Discover your connected physical iPhone's `$DEVICE_UDID` (Identifier column):
+   ```sh
+   xcrun devicectl list devices
+   ```
+4. Build, sign, install, and run on your connected iPhone via `xcodebuild` + `xcrun devicectl` (substitute your own Apple Developer Team ID and a unique `--bundle-id` if needed):
    ```sh
    ./scripts/run_ios_device_bench.sh \
      --device "$DEVICE_UDID" \
+     --team "$APPLE_TEAM_ID" \
+     --bundle-id "com.example.unlimitedsvg.bench" \
      --model artifacts/unlimited-svg-m7-mobile-4k-int4_b32.litertlm \
      --image tests/fixtures/play_icon.png \
      --repeat 2 \
      --no-residency
    ```
+   > **Residency & console flags:** `--no-residency` is enabled by default in both `run_ios_device_bench.sh` and `UnlimitedSvgBenchApp.swift` on `<= 8 GB` devices (pass `--enable-residency` to opt in on larger-RAM devices). Console mode passes `--timeout 600` (configurable via `--timeout <sec>`) so `devicectl --console` cannot hang indefinitely; pass `--no-console` to launch detached and inspect `Documents/bench_log.txt` via `xcrun devicectl device copy from`.

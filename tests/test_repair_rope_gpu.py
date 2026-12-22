@@ -200,6 +200,132 @@ def test_synthetic_unexpected_inputs_raise_clean_errors(tmp_path: Path):
         repair_rope_gpu.repair_litertlm(tmp_path / "missing.litertlm", tmp_path / "out.litertlm")
 
 
+def test_shared_external_buffer_preserved_when_referenced_by_other_tensor():
+    """If another non-EMBEDDING_LOOKUP tensor shares the same ExternalBuffer ID, inlining RoPE must NOT delete it."""
+    rope_arr = np.arange(16 * 8, dtype=np.float32).reshape(16, 8)
+    rope_bytes = rope_arr.tobytes()
+
+    model = tfl.ModelT()
+    model.version = 3
+    model.description = "shared_ext_buf_test"
+
+    oc_embed = tfl.OperatorCodeT()
+    oc_embed.builtinCode = tfl.BuiltinOperator.EMBEDDING_LOOKUP
+    oc_embed.deprecatedBuiltinCode = tfl.BuiltinOperator.EMBEDDING_LOOKUP
+    oc_add = tfl.OperatorCodeT()
+    oc_add.builtinCode = tfl.BuiltinOperator.ADD
+    oc_add.deprecatedBuiltinCode = tfl.BuiltinOperator.ADD
+    model.operatorCodes = [oc_embed, oc_add]
+    model.buffers = [tfl.BufferT()]
+
+    grp0 = tfl.ExternalBufferGroupT()
+    grp0.name = ""
+    grp1 = tfl.ExternalBufferGroupT()
+    grp1.name = "tflite_weights"
+    model.externalBufferGroups = [grp0, grp1]
+
+    shared_eb_id = (1 << 31) | 7
+    eb = tfl.ExternalBufferT()
+    eb.id = shared_eb_id
+    eb.group = 1
+    eb.offset = 0
+    eb.length = len(rope_bytes)
+    eb.packing = "unpacked"
+    model.externalBuffers = [eb]
+
+    # Subgraph 0: FLOAT32 EMBEDDING_LOOKUP referencing shared_eb_id
+    sg0 = tfl.SubGraphT()
+    sg0.name = "sg0"
+    t0_idx = tfl.TensorT(); t0_idx.name = "pos"; t0_idx.shape = [2]; t0_idx.type = tfl.TensorType.INT32; t0_idx.buffer = 0
+    t0_w = tfl.TensorT(); t0_w.name = "rope_w"; t0_w.shape = [16, 8]; t0_w.type = tfl.TensorType.FLOAT32; t0_w.buffer = 0; t0_w.externalBuffer = shared_eb_id
+    t0_out = tfl.TensorT(); t0_out.name = "out0"; t0_out.shape = [2, 8]; t0_out.type = tfl.TensorType.FLOAT32; t0_out.buffer = 0
+    sg0.tensors = [t0_idx, t0_w, t0_out]
+    sg0.inputs = [0]; sg0.outputs = [2]
+    op0 = tfl.OperatorT(); op0.opcodeIndex = 0; op0.inputs = [0, 1]; op0.outputs = [2]
+    sg0.operators = [op0]
+
+    # Subgraph 1: ADD op referencing the SAME shared_eb_id (must NOT be left dangling!)
+    sg1 = tfl.SubGraphT()
+    sg1.name = "sg1"
+    t1_x = tfl.TensorT(); t1_x.name = "x"; t1_x.shape = [16, 8]; t1_x.type = tfl.TensorType.FLOAT32; t1_x.buffer = 0
+    t1_c = tfl.TensorT(); t1_c.name = "shared_const"; t1_c.shape = [16, 8]; t1_c.type = tfl.TensorType.FLOAT32; t1_c.buffer = 0; t1_c.externalBuffer = shared_eb_id
+    t1_out = tfl.TensorT(); t1_out.name = "out1"; t1_out.shape = [16, 8]; t1_out.type = tfl.TensorType.FLOAT32; t1_out.buffer = 0
+    sg1.tensors = [t1_x, t1_c, t1_out]
+    sg1.inputs = [0]; sg1.outputs = [2]
+    op1 = tfl.OperatorT(); op1.opcodeIndex = 1; op1.inputs = [0, 1]; op1.outputs = [2]
+    sg1.operators = [op1]
+
+    model.subgraphs = [sg0, sg1]
+    bldr = flatbuffers.Builder(4096)
+    bldr.Finish(model.Pack(bldr), file_identifier=b"TFL3")
+    tflite_bytes = bytes(bldr.Output())
+
+    mv = memoryview(rope_bytes)
+    try:
+        repaired, n_unique, _ = repair_rope_gpu.inline_float_embedding_lookup_weights(tflite_bytes, mv)
+        assert n_unique == 1
+        m = tfl.Model.GetRootAs(repaired, 0)
+        # sg0 RoPE tensor is now inline
+        assert m.Subgraphs(0).Tensors(1).ExternalBuffer() == 0
+        assert m.Subgraphs(0).Tensors(1).Buffer() > 0
+        # sg1 ADD constant still references shared_eb_id AND descriptor MUST still exist!
+        assert m.Subgraphs(1).Tensors(1).ExternalBuffer() == shared_eb_id
+        eb_ids = {m.ExternalBuffers(i).Id() for i in range(m.ExternalBuffersLength())}
+        assert shared_eb_id in eb_ids, "Shared ExternalBuffer descriptor was erroneously deleted (dangling reference)!"
+    finally:
+        mv.release()
+
+
+def test_truncated_external_payload_length_rejected():
+    """Descriptor with length < numel * 4 bytes must raise ValueError even when weights blob is large enough."""
+    tflite_bytes, weights_blob, _ = _make_synthetic_tflite(externalize_f32=True, externalize_i8=False, include_second_subgraph=False)
+    # Corrupt ExternalBuffer length from 512 B down to 64 B while keeping weights_blob >= 512 B
+    mt = tfl.ModelT.InitFromPackedBuf(tflite_bytes, 0)
+    mt.externalBuffers[0].length = 64
+    bldr = flatbuffers.Builder(4096)
+    bldr.Finish(mt.Pack(bldr), file_identifier=b"TFL3")
+    bad_tflite = bytes(bldr.Output())
+
+    mv = memoryview(weights_blob)
+    try:
+        with pytest.raises(ValueError, match="payload length 64 B != expected 512 B"):
+            repair_rope_gpu.inline_float_embedding_lookup_weights(bad_tflite, mv)
+    finally:
+        mv.release()
+
+
+def test_repair_litertlm_deterministic_with_source_date_epoch(tmp_path: Path):
+    """Two repairs of the same synthetic .litertlm with fixed SOURCE_DATE_EPOCH produce identical SHA-256."""
+    from litert_lm_builder import litertlm_builder
+    from deepseek_ocr_litert.vision_export import write_unlimited_svg_llm_metadata
+
+    tflite_bytes, weights_blob, _ = _make_synthetic_tflite()
+    src_tflite = tmp_path / "pd.tflite"
+    src_weights = tmp_path / "pd.weights"
+    meta_pb = write_unlimited_svg_llm_metadata(tmp_path / "meta.pb", max_num_tokens=4096)
+    tok_json = tmp_path / "tokenizer.json"
+    tok_json.write_text('{"version":"1.0","model":{"type":"BPE","vocab":{},"merges":[]}}', encoding="utf-8")
+    src_tflite.write_bytes(tflite_bytes)
+    src_weights.write_bytes(weights_blob)
+
+    src_bundle = tmp_path / "src.litertlm"
+    b = litertlm_builder.LitertLmFileBuilder()
+    b.add_llm_metadata(str(meta_pb))
+    b.add_hf_tokenizer(str(tok_json))
+    b.add_tflite_model(str(src_tflite), model_type="tf_lite_prefill_decode", prefer_activation_type="fp32")
+    b.add_tflite_weights(str(src_weights), model_type="tf_lite_prefill_decode")
+    with src_bundle.open("wb") as f:
+        b.build(f, weights_in_model_graph=True)
+
+    out1 = tmp_path / "repaired_1.litertlm"
+    out2 = tmp_path / "repaired_2.litertlm"
+    assert repair_rope_gpu.repair_litertlm(src_bundle, out1, source_date_epoch=1700000000) is True
+    assert repair_rope_gpu.repair_litertlm(src_bundle, out2, source_date_epoch=1700000000) is True
+    sha1 = hashlib.sha256(out1.read_bytes()).hexdigest()
+    sha2 = hashlib.sha256(out2.read_bytes()).hexdigest()
+    assert sha1 == sha2, "Deterministic repair_litertlm with fixed SOURCE_DATE_EPOCH produced different SHA-256!"
+
+
 def _iter_sections(mv: memoryview):
     header_end = struct.unpack_from("<Q", mv, 24)[0]
     meta = schema.LiteRTLMMetaData.GetRootAs(bytes(mv[32:header_end]), 0)

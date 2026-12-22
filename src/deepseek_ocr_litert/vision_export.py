@@ -87,6 +87,15 @@ def _get_or_add_builtin_opcode(model, builtin_code: int) -> int:
     return len(model.operatorCodes) - 1
 
 
+_FP16_DEQUANT_ALLOWED_CONSUMERS = frozenset(
+    {
+        tfl_s.BuiltinOperator.ADD,
+        tfl_s.BuiltinOperator.SUB,
+        tfl_s.BuiltinOperator.MUL,
+    }
+)
+
+
 def compress_large_fp32_constants_to_fp16_dequant(
     src_tflite: Path,
     dst_tflite: Path,
@@ -94,6 +103,10 @@ def compress_large_fp32_constants_to_fp16_dequant(
     min_bytes: int = 1_000_000,
 ) -> dict[str, Any]:
     """Converts large inline FP32 constant tensors (e.g. interpolated pos_embed) to FLOAT16 + DEQUANTIZE.
+
+    Restricted strictly to constants whose consumers are ALL elementwise ops (`ADD`, `SUB`, `MUL`)
+    so `EMBEDDING_LOOKUP`, `CONV_2D`, `FULLY_CONNECTED`, or `CUSTOM` weights are never altered.
+    Also verifies that every converted FP16 value is finite before serializing.
 
     Unlike `CAST(const_fp16)` (which ML Drift GPU rejects because `CAST` requires a runtime input),
     `DEQUANTIZE(const_fp16)` is natively supported and folded by ML Drift Metal & WebGPU delegates,
@@ -103,25 +116,56 @@ def compress_large_fp32_constants_to_fp16_dequant(
     deq_oc = _get_or_add_builtin_opcode(model, tfl_s.BuiltinOperator.DEQUANTIZE)
     converted: list[dict[str, Any]] = []
 
+    def _op_builtin_code(op) -> int:
+        oc = model.operatorCodes[int(op.opcodeIndex)]
+        if oc.customCode:
+            return -1
+        return int(oc.builtinCode or oc.deprecatedBuiltinCode)
+
     for sg in model.subgraphs or []:
-        # Map constant tensor -> consumers so each constant is dequantized once right before first use.
+        # Precompute ALL consumer opcodes for every tensor so we never convert constants
+        # consumed by non-elementwise ops (e.g., EMBEDDING_LOOKUP, CONV_2D, CUSTOM).
+        consumers_by_tensor: dict[int, list[int]] = collections.defaultdict(list)
+        for op in sg.operators or []:
+            bc = _op_builtin_code(op)
+            for ti in op.inputs or []:
+                ti_int = int(ti)
+                if ti_int >= 0:
+                    consumers_by_tensor[ti_int].append(bc)
+        sg_outputs = {int(ti) for ti in (sg.outputs or []) if int(ti) >= 0}
+
+        # Map constant tensor -> consumers so each eligible constant is dequantized once right before first use.
         seen_const: set[int] = set()
         new_ops = []
         for op in sg.operators or []:
             for ti in op.inputs or []:
                 ti = int(ti)
-                if ti < 0 or ti in seen_const:
+                if ti < 0 or ti in seen_const or ti in sg_outputs:
+                    continue
+                consumers = consumers_by_tensor.get(ti, [])
+                if not consumers or not all(bc in _FP16_DEQUANT_ALLOWED_CONSUMERS for bc in consumers):
                     continue
                 t = sg.tensors[ti]
                 if t.type != tfl_s.TensorType.FLOAT32 or t.buffer <= 0:
                     continue
-                buf = model.buffers[int(t.buffer)]
                 data = tfu.get_tensor_data(t, model.buffers)
                 if data is None or data.nbytes < min_bytes:
                     continue
-                seen_const.add(ti)
+                base_name = (
+                    t.name.decode("utf-8", errors="replace")
+                    if isinstance(t.name, (bytes, bytearray))
+                    else str(t.name or f"const_{ti}")
+                )
                 raw_f32 = np.frombuffer(data.tobytes(), dtype=np.float32)
-                fp16_u8 = raw_f32.astype(np.float16).view(np.uint8).copy()
+                with np.errstate(over="ignore", invalid="ignore"):
+                    fp16_arr = raw_f32.astype(np.float16)
+                if not np.isfinite(fp16_arr).all():
+                    raise ValueError(
+                        f"FP16 conversion produced non-finite values for constant tensor {base_name!r} "
+                        f"(f32 finite={bool(np.isfinite(raw_f32).all())}, max_abs={float(np.nanmax(np.abs(raw_f32))):.3e})."
+                    )
+                seen_const.add(ti)
+                fp16_u8 = fp16_arr.view(np.uint8).copy()
 
                 # Free old FP32 buffer payload (check no other tensor shares it)
                 old_buf_idx = int(t.buffer)
@@ -144,7 +188,6 @@ def compress_large_fp32_constants_to_fp16_dequant(
                 t_fp16.shape = list(t.shape)
                 t_fp16.type = tfl_s.TensorType.FLOAT16
                 t_fp16.buffer = fp16_buf_idx
-                base_name = t.name.decode("utf-8", errors="replace") if isinstance(t.name, (bytes, bytearray)) else str(t.name or f"const_{ti}")
                 t_fp16.name = f"{base_name}_fp16".encode("utf-8")
                 sg.tensors.append(t_fp16)
                 fp16_ti = len(sg.tensors) - 1

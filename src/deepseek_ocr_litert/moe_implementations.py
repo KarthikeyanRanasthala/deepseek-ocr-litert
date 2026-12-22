@@ -96,6 +96,29 @@ class MoELayerWeights:
         )
 
 
+def validate_decoder_config(config: UnlimitedSVGDecoderConfig) -> None:
+    """Explicitly validates UnlimitedSVGDecoderConfig invariants and rejects unsupported options."""
+    if config.use_mla:
+        raise ValueError(
+            "use_mla=True is not supported; Unlimited-SVG/DeepSeek-OCR decoder uses standard Llama MHA (use_mla=False)."
+        )
+    if config.scoring_func != "softmax":
+        raise ValueError(f"Unsupported scoring_func={config.scoring_func!r}; only 'softmax' is supported.")
+    if config.topk_method != "greedy":
+        raise ValueError(f"Unsupported topk_method={config.topk_method!r}; only 'greedy' is supported.")
+    if config.moe_layer_freq < 1:
+        raise ValueError(f"moe_layer_freq must be >= 1, got {config.moe_layer_freq}.")
+    if config.num_key_value_heads <= 0 or config.num_attention_heads % config.num_key_value_heads != 0:
+        raise ValueError(
+            f"num_attention_heads ({config.num_attention_heads}) must be a positive multiple of "
+            f"num_key_value_heads ({config.num_key_value_heads})."
+        )
+    if config.num_experts_per_tok <= 0 or config.num_experts_per_tok > config.n_routed_experts:
+        raise ValueError(
+            f"num_experts_per_tok ({config.num_experts_per_tok}) must be in [1, {config.n_routed_experts}]."
+        )
+
+
 def _swiglu(x: torch.Tensor, w_gate: torch.Tensor, w_up: torch.Tensor, w_down: torch.Tensor) -> torch.Tensor:
     return F.linear(F.silu(F.linear(x, w_gate)) * F.linear(x, w_up), w_down)
 
@@ -112,6 +135,7 @@ class BaiduReferenceMoE(nn.Module):
 
     def __init__(self, weights: MoELayerWeights, config: UnlimitedSVGDecoderConfig):
         super().__init__()
+        validate_decoder_config(config)
         self.config = config
         self.register_buffer("router_weight", weights.router_weight)
         self.register_buffer("routed_gate_weight", weights.routed_gate_weight)
@@ -167,6 +191,7 @@ class ExplicitSparseMoE(nn.Module):
 
     def __init__(self, weights: MoELayerWeights, config: UnlimitedSVGDecoderConfig):
         super().__init__()
+        validate_decoder_config(config)
         self.config = config
         self.register_buffer("router_weight", weights.router_weight)
         self.register_buffer("routed_gate_weight", weights.routed_gate_weight)
@@ -181,6 +206,10 @@ class ExplicitSparseMoE(nn.Module):
         x_flat = hidden_states.reshape(-1, hdim)
         scores = F.linear(x_flat.float(), self.router_weight.float()).softmax(dim=-1)
         topk_w, topk_i = torch.topk(scores, k=self.config.num_experts_per_tok, dim=-1, sorted=True)
+        if self.config.norm_topk_prob and self.config.num_experts_per_tok > 1:
+            topk_w = topk_w / (topk_w.sum(dim=-1, keepdim=True) + 1e-20)
+        if self.config.routed_scaling_factor != 1.0:
+            topk_w = topk_w * float(self.config.routed_scaling_factor)
         out = torch.zeros_like(x_flat, dtype=torch.float32)
         for t in range(x_flat.shape[0]):
             xt = x_flat[t : t + 1]
@@ -222,6 +251,7 @@ class DenseAllExpertsMoE(nn.Module):
         include_shared: bool = True,
     ):
         super().__init__()
+        validate_decoder_config(config)
         self.config = config
         self.include_routed = include_routed
         self.include_shared = include_shared
@@ -255,6 +285,10 @@ class DenseAllExpertsMoE(nn.Module):
         # x_flat: [T, D] -> dense weights [T, E, 1]
         scores = torch.softmax(self.router(x_flat), dim=-1)  # [T, E]
         top_w, top_i = torch.ops.tfl.topk_v2(scores, self.top_k)  # [T, K] f32, [T, K] i32
+        if self.config.norm_topk_prob and self.top_k > 1:
+            top_w = top_w / (top_w.sum(dim=-1, keepdim=True) + 1e-20)
+        if self.config.routed_scaling_factor != 1.0:
+            top_w = top_w * float(self.config.routed_scaling_factor)
         # Build [T, E] sparse-to-dense mask using rank-3 broadcast EQUAL (no scatter/gather_nd)
         # top_i: [T, 1, K], expert_arange: [1, E, 1] -> eq: [T, E, K]
         eq = (top_i.unsqueeze(1) == self.expert_arange).to(torch.float32)
@@ -303,6 +337,7 @@ class LiteRTNativeSparseMoE(nn.Module):
         return_routing: bool = False,
     ):
         super().__init__()
+        validate_decoder_config(config)
         self.config = config
         self.include_routed = include_routed
         self.include_shared = include_shared
@@ -341,6 +376,8 @@ class LiteRTNativeSparseMoE(nn.Module):
         if self.include_routed or self.return_routing:
             scores = torch.softmax(self.router(x_flat), dim=-1)  # [S, E] fp32
             top_w_2d, top_i_2d = torch.ops.tfl.topk_v2(scores, self.config.num_experts_per_tok)
+            if self.config.norm_topk_prob and self.config.num_experts_per_tok > 1:
+                top_w_2d = top_w_2d / (top_w_2d.sum(dim=-1, keepdim=True) + 1e-20)
             top_w = top_w_2d.reshape(bsz, seq_len, self.config.num_experts_per_tok)
             top_i = top_i_2d.reshape(bsz, seq_len, self.config.num_experts_per_tok)
 
@@ -379,5 +416,10 @@ class LiteRTNativeSparseMoE(nn.Module):
             out = shared
 
         if self.return_routing:
-            return out, top_w, top_i
+            ret_w = (
+                top_w * float(self.config.routed_scaling_factor)
+                if self.config.routed_scaling_factor != 1.0
+                else top_w
+            )
+            return out, ret_w, top_i
         return out

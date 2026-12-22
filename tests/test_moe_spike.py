@@ -58,6 +58,71 @@ def test_four_way_pytorch_equivalence_and_unnormalized_routing():
             assert pm.cosine_sim > 0.999999
 
 
+def test_four_way_moe_and_sparse_block_honor_norm_topk_and_scaling_factor():
+    """All 4 MoE implementations + SparseMoEBlock honor norm_topk_prob=True and routed_scaling_factor!=1.0 identically."""
+    from deepseek_ocr_litert.sparse_decoder import SparseMoEBlock
+
+    norm_scaled_cfg = UnlimitedSVGDecoderConfig(
+        hidden_size=128,
+        moe_intermediate_size=64,
+        n_routed_experts=16,
+        num_experts_per_tok=4,
+        n_shared_experts=2,
+        norm_topk_prob=True,
+        routed_scaling_factor=2.5,
+    )
+    weights = MoELayerWeights.synthetic(norm_scaled_cfg, seed=31, std=0.05)
+    g = torch.Generator().manual_seed(37)
+    x = torch.randn((1, 6, norm_scaled_cfg.hidden_size), generator=g, dtype=torch.float32)
+
+    ref = BaiduReferenceMoE(weights, norm_scaled_cfg).eval()
+    dense = DenseAllExpertsMoE(weights, norm_scaled_cfg).eval()
+    exp_sparse = ExplicitSparseMoE(weights, norm_scaled_cfg).eval()
+    native = LiteRTNativeSparseMoE(weights, norm_scaled_cfg, return_routing=True).eval()
+
+    blk = SparseMoEBlock(1, norm_scaled_cfg, placeholder_moe=False).eval()
+    blk.router.weight.data.copy_(weights.router_weight)
+    blk.shared_experts.gate_proj.weight.data.copy_(weights.shared_gate_weight)
+    blk.shared_experts.up_proj.weight.data.copy_(weights.shared_up_weight)
+    blk.shared_experts.down_proj.weight.data.copy_(weights.shared_down_weight)
+    blk.ff_gate_weight.copy_(weights.routed_gate_weight.permute(1, 0, 2).unsqueeze(2).contiguous())
+    blk.ff1_weight.copy_(weights.routed_up_weight.permute(1, 0, 2).unsqueeze(2).contiguous())
+    blk.linear_weight.copy_(weights.routed_down_weight.permute(1, 0, 2).unsqueeze(2).contiguous())
+
+    with torch.no_grad():
+        tw_ref, ti_ref = ref.route(x)
+        # Normalized top-4 probabilities scaled by 2.5 MUST sum to 2.5
+        torch.testing.assert_close(tw_ref.sum(dim=-1), torch.full((1, 6), 2.5), atol=1e-5, rtol=1e-5)
+        y_ref = ref(x).numpy()
+        y_nat, tw_nat, ti_nat = native(x)
+        ra = compute_routing_agreement(ti_ref.numpy(), ti_nat.numpy(), tw_ref.numpy(), tw_nat.numpy())
+        assert ra["exact_set_match_rate"] == 1.0
+        assert ra["max_weight_abs_err_aligned"] < 1e-5
+
+        for name, y_test in (
+            ("dense", dense(x).numpy()),
+            ("explicit_sparse", exp_sparse(x).numpy()),
+            ("native", y_nat.numpy()),
+            ("sparse_block", blk(x).numpy()),
+        ):
+            pm = compute_parity_metrics(y_ref, y_test)
+            assert pm.max_abs_err < 1e-5, f"{name} diverged with norm_topk_prob=True, scale=2.5: {pm}"
+            assert pm.cosine_sim > 0.999999
+
+    # Unsupported MoE config options must raise ValueError across MoE classes
+    bad_scoring = UnlimitedSVGDecoderConfig(scoring_func="sigmoid")
+    bad_topk = UnlimitedSVGDecoderConfig(topk_method="noaux_tc")
+    for bad_cfg in (bad_scoring, bad_topk):
+        with pytest.raises(ValueError):
+            BaiduReferenceMoE(weights, bad_cfg)
+        with pytest.raises(ValueError):
+            DenseAllExpertsMoE(weights, bad_cfg)
+        with pytest.raises(ValueError):
+            ExplicitSparseMoE(weights, bad_cfg)
+        with pytest.raises(ValueError):
+            LiteRTNativeSparseMoE(weights, bad_cfg)
+
+
 @pytest.mark.parametrize("seq_len", [1, 8])
 def test_native_sparse_moe_gpu_fp32_int8_int4_parity(tmp_path: Path, seq_len: int):
     weights = MoELayerWeights.synthetic(SMALL_CFG, seed=19, std=0.05)
