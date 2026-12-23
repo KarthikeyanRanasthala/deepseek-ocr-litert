@@ -548,7 +548,10 @@ def build_deepseek_ocr_jinja_template(image_separator: str = "\n") -> str:
       Gallery or standard LiteRT-LM ``Contents.of(Image, Text)`` callers), missing
       ``<image_soft_token>`` placeholders are prepended image-first using ``image_separator``
       (``"\\n"`` for DeepSeek-OCR-2, ``" "`` for Unlimited-SVG) without doubling a leading
-      separator.
+      separator (including leading ``\\r\\n`` for the ``\\n`` separator).
+    - Uses ``.split(...) | list | length`` so older MiniJinja runtimes (``litert-lm``
+      ``0.19.0`` and ``0.20.x``, where ``str.split()`` returns an iterator) render
+      identically to ``litert-lm>=0.21.0`` and Python Jinja2.
     """
     if image_separator not in ("\n", " "):
         raise ValueError(f"Unsupported image_separator {image_separator!r}; expected '\\n' or ' '")
@@ -565,11 +568,11 @@ def build_deepseek_ocr_jinja_template(image_separator: str = "\n") -> str:
         "{%- set ns.text = ns.text + item['text'] -%}\n"
         "{%- endif -%}\n"
         "{%- endfor -%}\n"
-        "{%- set explicit = (ns.text.split('<image_soft_token>') | length) - 1 -%}\n"
+        "{%- set explicit = (ns.text.split('<image_soft_token>') | list | length) - 1 -%}\n"
         "{%- set missing = ns.images - explicit -%}\n"
         "{%- if missing > 0 -%}\n"
         "{%- for _ in range(missing) -%}<image_soft_token>{%- if not loop.last -%}{{ sep }}{%- endif -%}{%- endfor -%}\n"
-        "{%- if ns.text and not ns.text.startswith(sep) -%}{{ sep }}{%- endif -%}\n"
+        "{%- if ns.text and not ns.text.startswith(sep) and not (sep == '\\n' and ns.text.startswith('\\r\\n')) -%}{{ sep }}{%- endif -%}\n"
         "{%- endif -%}\n"
         "{{ ns.text }}\n"
         "{%- endif -%}\n"

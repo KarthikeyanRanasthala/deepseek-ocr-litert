@@ -45,10 +45,10 @@ Standalone, direct-from-checkpoint **`.litertlm`** conversions of [**`deepseek-a
 *\*Maximum estimated static active tensor size assuming fused `odml.sdpa_transposed` and FP16 vision activations.*
 
 ```text
-d50fdf79a755b9c20c877df3f78b696a2ccee561a0e0775279e8ea6d45825ae6  deepseek-ocr-2-8k-int4_b32.litertlm
-eead6e348633996115fcf72ba62116821503d3455aa6818f950266a9bc3a530c  deepseek-ocr-2-8k-int8_ch.litertlm
-3c27638be312aac2dfcb829ce93f020079e13b3503837dadd6468176b792f5ae  deepseek-ocr-2-mobile-4k-int4_b32.litertlm
-c43245b75c04fccb7cff3e9e334b3fb9cc108cb84b6e75fd351cb8d512c77074  deepseek-ocr-2-browser-8k-int4_b32.litertlm
+b912d8c3caa91d6437e56673136b5971c40a084d22bbeaf968e0741a6801ab9a  deepseek-ocr-2-8k-int4_b32.litertlm
+da06cb86bc9c1bd038e9f1e4f92c24684ebb310d4aa170bda3ab7e9af33bb9f0  deepseek-ocr-2-8k-int8_ch.litertlm
+2d611a6bf32b971d759a3da77d7e788748283a3311db02ab0a879dd217f8d10f  deepseek-ocr-2-mobile-4k-int4_b32.litertlm
+267d0771b160f1d25a84dee8135162a9ec050fcaeda5a7e3ab0e354dde1ec483  deepseek-ocr-2-browser-8k-int4_b32.litertlm
 ```
 
 ---
@@ -141,8 +141,8 @@ Import `deepseek-ocr-2-mobile-4k-int4_b32.litertlm` (`v0.2.1`) into **Google AI 
 - **Support image:** `ON`
 - **Default max tokens:** `4096` *(drag the slider to `4096` during import; `Max tokens` is read-only after import)*
 - **Default temperature:** `0.00`
-- **Prompt (Ask Image):** Attach a document image (pre-padded `1024×1024` for best accuracy) and send `<|grounding|>Convert the document to markdown.` or `Free OCR.` *(no need to type `<image_soft_token>`; the `v0.2.1` Jinja template inserts `<image_soft_token>\n` automatically; verified live on OnePlus Pad Lite CPU in `2.7 min` on `samples/ocr_invoice_1024.png` with `0` crashes)*.
-- **macOS Google AI Edge Gallery `0.3.0` (`2026-09-18`):** Unsupported (predates `#13133`); use `litert-lm==0.21.0` or Chrome WebGPU on macOS.
+- **Prompt (Ask Image):** Attach a document image (pre-padded `1024×1024` for best accuracy) and send `<|grounding|>Convert the document to markdown.` or `Free OCR.` *(no need to type `<image_soft_token>`; the `v0.2.1` Jinja template inserts `<image_soft_token>\n` automatically; verified live on OnePlus Pad Lite CPU at `Temp = 0.00` in `2.8 min` on `samples/ocr_invoice_1024.png` with `0` crashes)*. Note that Gallery's Markdown bubble flattens inline HTML `<table>` markup into run-on text visually — tap **Copy** beneath the response to retrieve the intact raw Markdown + `<table><tr><td>...</td></tr></table>` HTML verbatim.
+- **macOS Google AI Edge Gallery `0.3.0` (`2026-09-18`):** Unsupported/unverified for these custom MoE `.litertlm` bundles; use `litert-lm` (`0.20.1`/`0.21.0`) or Chrome WebGPU on macOS.
 
 ---
 

@@ -20,7 +20,7 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     tag: 'Recommended',
     detail: 'Published on the Hugging Face Hub',
     url: `https://huggingface.co/karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-LM/resolve/v0.2.1/${MODEL_FILE}`,
-    sha256: 'c43245b75c04fccb7cff3e9e334b3fb9cc108cb84b6e75fd351cb8d512c77074',
+    sha256: '267d0771b160f1d25a84dee8135162a9ec050fcaeda5a7e3ab0e354dde1ec483',
     size: 2814973936,
     maxNumTokens: 8192,
   },

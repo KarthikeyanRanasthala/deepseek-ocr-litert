@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Deterministic metadata-only `.litertlm` Jinja prompt template patcher.
 
-Updates ONLY Section 0 (`LlmMetadataProto`'s `jinja_prompt_template`), Section 0's
-header `endOffset`/`sha256`, and optionally `system_metadata["uuid"]` inside the
-first 32 KiB header + metadata slot (`[0, sec1_begin)`).
+Updates ONLY the `LlmMetadataProto` section's `jinja_prompt_template` (typically
+Section 0, bytes `[16,384, 32,768)`), that section's header `endOffset`/`sha256`,
+and optionally `system_metadata["uuid"]`.
 
-Every payload section from `sec1_begin` (`32,768`) to EOF — `HF_Tokenizer_Zlib`,
+Every payload section from `slot_end` (typically `32,768`) to EOF — `HF_Tokenizer_Zlib`,
 all `TFLiteModel` graphs, and all `TFLiteWeights` — stays **100% bit-for-bit identical**
 and total file size stays unchanged.
 """
@@ -19,6 +19,7 @@ import io
 import json
 import os
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -81,15 +82,56 @@ def _clone_or_copy(src: Path, dst: Path) -> None:
     dst.chmod(0o644)
 
 
+def _paths_alias(a: Path, b: Path) -> bool:
+    """Returns True if `a` and `b` refer to the same file path or inode (including symlinks/hard links)."""
+    if a.resolve() == b.resolve():
+        return True
+    try:
+        if a.exists() and b.exists() and os.path.samefile(a, b):
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def _section_descriptor_snapshot(root: Any) -> list[tuple[int, int, int, list[tuple[str, str, Any]]]]:
+    secs = root.SectionMetadata()
+    out: list[tuple[int, int, int, list[tuple[str, str, Any]]]] = []
+    if secs is None:
+        return out
+    for i in range(secs.ObjectsLength()):
+        so = secs.Objects(i)
+        items = [
+            (d["key"], d["value_type"], d["value"])
+            for d in (litertlm_peek.kvp_to_dict(so.Items(j)) for j in range(so.ItemsLength()))
+        ]
+        out.append((int(so.DataType()), int(so.BeginOffset()), int(so.EndOffset()), items))
+    return out
+
+
+def _detect_family_from_standalone_build(standalone_build: str | None) -> str | None:
+    if not standalone_build:
+        return None
+    low = standalone_build.lower()
+    if "deepseek-ocr-2" in low or "deepseek_ocr_2" in low:
+        return "deepseek-ocr-2"
+    if "unlimited-svg" in low or "unlimited_svg" in low:
+        return "unlimited-svg"
+    return None
+
+
 def patch_litertlm_jinja(
     src_path: Path,
     dst_path: Path,
     *,
     image_separator: str,
+    family: str | None = None,
+    force_family: bool = False,
     new_uuid: str | None = None,
     preserve_uuid: bool = False,
     uuid_namespace_tag: str = "litertlm-jinja-patch",
     save_orig_header_path: Path | None = None,
+    overwrite_orig_header: bool = False,
     verify_tail: bool = True,
     readonly_output: bool = False,
 ) -> dict[str, Any]:
@@ -98,8 +140,11 @@ def patch_litertlm_jinja(
     Guarantees:
     - Exact total file size is preserved.
     - Every field of `LlmMetadata` other than `jinja_prompt_template` is preserved.
-    - Every section after `LlmMetadataProto` (`[slot_end:]`, typically `[32768:]`) is
+    - Every non-`LlmMetadataProto` section descriptor (type, offsets, KVPs) and every
+      payload byte after `LlmMetadataProto` (`[slot_end:]`, typically `[32768:]`) is
       byte-for-byte identical to `src_path`.
+    - Idempotent: if `src_path` already contains the exact target template (and `new_uuid`
+      is omitted or equals the existing UUID), no UUID rotation or in-place mutation occurs.
     - Atomic replacement via temporary sibling file (`os.replace`) so partial writes
       never corrupt `dst_path`.
     """
@@ -107,21 +152,54 @@ def patch_litertlm_jinja(
     dst_path = Path(dst_path)
     if not src_path.is_file():
         raise FileNotFoundError(f"Source .litertlm not found: {src_path}")
+    if dst_path.is_symlink():
+        raise ValueError(f"Refusing to replace symlink destination: {dst_path}")
     if new_uuid is not None and preserve_uuid:
         raise ValueError("Cannot specify both new_uuid and preserve_uuid=True")
+    if new_uuid is not None:
+        try:
+            uuid.UUID(new_uuid)
+        except ValueError as exc:
+            raise ValueError(f"Invalid UUID syntax for new_uuid: {new_uuid!r}") from exc
+
+    if save_orig_header_path is not None:
+        save_orig_header_path = Path(save_orig_header_path)
+        if _paths_alias(save_orig_header_path, src_path):
+            raise ValueError(
+                f"save_orig_header_path aliases source file (would destroy source): {save_orig_header_path}"
+            )
+        if _paths_alias(save_orig_header_path, dst_path):
+            raise ValueError(
+                f"save_orig_header_path aliases destination file: {save_orig_header_path}"
+            )
+        if save_orig_header_path.is_symlink():
+            raise ValueError(f"Refusing to write header backup to symlink: {save_orig_header_path}")
 
     target_template = build_deepseek_ocr_jinja_template(image_separator=image_separator)
-    orig_size = src_path.stat().st_size
+    src_stat = src_path.stat()
+    orig_size = src_stat.st_size
+    orig_mode = stat.S_IMODE(src_stat.st_mode)
+    in_place = _paths_alias(src_path, dst_path)
+
+    if orig_size < litertlm_core.HEADER_BEGIN_BYTE_OFFSET:
+        raise ValueError(
+            f"Truncated .litertlm file ({orig_size} B < {litertlm_core.HEADER_BEGIN_BYTE_OFFSET} B): {src_path}"
+        )
 
     with src_path.open("rb") as f:
         magic = f.read(8)
         if magic != litertlm_core.HEADER_MAGIC_BYTES:
             raise ValueError(f"Invalid .litertlm magic in {src_path}: {magic!r}")
         ver_bytes = f.read(12)
+        if len(ver_bytes) != 12:
+            raise ValueError(f"Truncated version header in {src_path}")
         f.seek(litertlm_core.HEADER_END_LOCATION_BYTE_OFFSET)
-        hdr_end = struct.unpack("<Q", f.read(8))[0]
-        if hdr_end <= litertlm_core.HEADER_BEGIN_BYTE_OFFSET:
-            raise ValueError(f"Invalid header_end_offset={hdr_end} in {src_path}")
+        hdr_end_raw = f.read(8)
+        if len(hdr_end_raw) != 8:
+            raise ValueError(f"Truncated header_end_offset in {src_path}")
+        hdr_end = struct.unpack("<Q", hdr_end_raw)[0]
+        if hdr_end <= litertlm_core.HEADER_BEGIN_BYTE_OFFSET or hdr_end > orig_size:
+            raise ValueError(f"Invalid header_end_offset={hdr_end} (file size {orig_size}) in {src_path}")
         f.seek(litertlm_core.HEADER_BEGIN_BYTE_OFFSET)
         hdr_bytes = f.read(hdr_end - litertlm_core.HEADER_BEGIN_BYTE_OFFSET)
 
@@ -129,6 +207,21 @@ def patch_litertlm_jinja(
         secs = root.SectionMetadata()
         if secs is None or secs.ObjectsLength() < 1:
             raise ValueError(f"No sections in {src_path}")
+
+        first_sec_begin = secs.Objects(0).BeginOffset()
+        if (
+            first_sec_begin < litertlm_core.BLOCK_SIZE
+            or first_sec_begin % litertlm_core.BLOCK_SIZE != 0
+            or first_sec_begin > orig_size
+        ):
+            raise ValueError(
+                f"Invalid or misaligned first section beginOffset={first_sec_begin} "
+                f"(expected multiple of {litertlm_core.BLOCK_SIZE}) in {src_path}"
+            )
+        if hdr_end > first_sec_begin:
+            raise ValueError(
+                f"Header end ({hdr_end}) exceeds first section begin ({first_sec_begin}) in {src_path}"
+            )
 
         llm_idx: int | None = None
         for i in range(secs.ObjectsLength()):
@@ -148,10 +241,21 @@ def patch_litertlm_jinja(
         else:
             slot_end = orig_size
 
-        if sec_llm_begin < litertlm_core.BLOCK_SIZE:
-            raise ValueError(f"Unexpected LlmMetadata begin offset {sec_llm_begin} in {src_path}")
-        if slot_end <= sec_llm_begin:
-            raise ValueError(f"Invalid slot bounds [{sec_llm_begin}, {slot_end}) in {src_path}")
+        if (
+            sec_llm_begin < litertlm_core.BLOCK_SIZE
+            or sec_llm_begin % litertlm_core.BLOCK_SIZE != 0
+        ):
+            raise ValueError(
+                f"Invalid or misaligned LlmMetadata beginOffset={sec_llm_begin} "
+                f"(expected multiple of {litertlm_core.BLOCK_SIZE}) in {src_path}"
+            )
+        if not (sec_llm_begin < sec_llm_end <= slot_end <= orig_size):
+            raise ValueError(
+                f"Invalid LlmMetadata section bounds begin={sec_llm_begin}, end={sec_llm_end}, "
+                f"slot_end={slot_end}, file_size={orig_size} in {src_path}"
+            )
+
+        orig_sec_snapshot = _section_descriptor_snapshot(root)
 
         f.seek(sec_llm_begin)
         old_pb_bytes = f.read(sec_llm_end - sec_llm_begin)
@@ -162,8 +266,68 @@ def patch_litertlm_jinja(
             f.seek(0)
             orig_header_and_meta = f.read(slot_end)
 
+    # Extract system_metadata and check optional family consistency
+    sm = root.SystemMetadata()
+    sys_meta_objs: list[litertlm_builder.Metadata] = []
+    old_uuid: str | None = None
+    standalone_build: str | None = None
+    if sm is not None:
+        for i in range(sm.EntriesLength()):
+            d = litertlm_peek.kvp_to_dict(sm.Entries(i))
+            if d["key"] == "uuid":
+                old_uuid = str(d["value"])
+            elif d["key"] == "StandaloneBuild":
+                standalone_build = str(d["value"])
+            sys_meta_objs.append(
+                litertlm_builder.Metadata(d["key"], d["value"], _KVP_DTYPE_MAP[d["value_type"]])
+            )
+
+    if family is not None and not force_family:
+        detected = _detect_family_from_standalone_build(standalone_build)
+        if detected is not None and detected != family:
+            raise ValueError(
+                f"Family mismatch: --family {family!r} conflicts with StandaloneBuild "
+                f"({standalone_build!r}, detected {detected!r}). Pass --force-family to override."
+            )
+
     old_meta = llm_metadata_pb2.LlmMetadata()
     old_meta.ParseFromString(old_pb_bytes)
+
+    # True idempotency: if already patched to target_template and UUID needs no change, avoid mutation/UUID churn
+    if old_meta.jinja_prompt_template == target_template and (
+        new_uuid is None or new_uuid == old_uuid
+    ):
+        orig_tail_sha = _sha256_range(src_path, slot_end) if verify_tail else None
+        if not in_place:
+            dst_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_dst = dst_path.with_name(f".{dst_path.name}.patch.{os.getpid()}.tmp")
+            try:
+                _clone_or_copy(src_path, tmp_dst)
+                if readonly_output:
+                    tmp_dst.chmod(0o444)
+                os.replace(tmp_dst, dst_path)
+            except BaseException:
+                tmp_dst.unlink(missing_ok=True)
+                raise
+        elif readonly_output:
+            dst_path.chmod(0o444)
+        cur_sha = _sha256_range(dst_path, 0)
+        return {
+            "file": dst_path.name,
+            "path": str(dst_path),
+            "size_bytes": orig_size,
+            "sha256": cur_sha,
+            "old_uuid": old_uuid,
+            "new_uuid": old_uuid,
+            "old_llm_metadata_bytes": len(old_pb_bytes),
+            "new_llm_metadata_bytes": len(old_pb_bytes),
+            "new_llm_metadata_sha256": hashlib.sha256(old_pb_bytes).hexdigest(),
+            "untouched_tail_offset": slot_end,
+            "untouched_tail_sha256": orig_tail_sha,
+            "image_separator": image_separator,
+            "already_patched": True,
+        }
+
     new_meta = llm_metadata_pb2.LlmMetadata()
     new_meta.CopyFrom(old_meta)
     new_meta.jinja_prompt_template = target_template
@@ -187,19 +351,6 @@ def patch_litertlm_jinja(
         )
 
     new_pb_sha256 = hashlib.sha256(new_pb_bytes).hexdigest()
-
-    # Rebuild system_metadata (updating uuid deterministically unless preserve_uuid=True)
-    sm = root.SystemMetadata()
-    sys_meta_objs: list[litertlm_builder.Metadata] = []
-    old_uuid: str | None = None
-    if sm is not None:
-        for i in range(sm.EntriesLength()):
-            d = litertlm_peek.kvp_to_dict(sm.Entries(i))
-            if d["key"] == "uuid":
-                old_uuid = str(d["value"])
-            sys_meta_objs.append(
-                litertlm_builder.Metadata(d["key"], d["value"], _KVP_DTYPE_MAP[d["value_type"]])
-            )
 
     if preserve_uuid:
         resolved_uuid = old_uuid
@@ -257,7 +408,6 @@ def patch_litertlm_jinja(
     fb.Finish(meta_t.Pack(fb))
     new_hdr_bytes = bytes(fb.Output())
 
-    first_sec_begin = secs.Objects(0).BeginOffset()
     new_hdr_end = litertlm_core.HEADER_BEGIN_BYTE_OFFSET + len(new_hdr_bytes)
     if new_hdr_end > first_sec_begin:
         raise ValueError(
@@ -265,6 +415,11 @@ def patch_litertlm_jinja(
         )
 
     if orig_header_and_meta is not None and save_orig_header_path is not None:
+        if save_orig_header_path.exists() and not overwrite_orig_header:
+            raise FileExistsError(
+                f"Header backup already exists (refusing to overwrite without --overwrite-orig-header): "
+                f"{save_orig_header_path}"
+            )
         save_orig_header_path.parent.mkdir(parents=True, exist_ok=True)
         save_orig_header_path.write_bytes(orig_header_and_meta)
 
@@ -294,14 +449,28 @@ def patch_litertlm_jinja(
         if new_size != orig_size:
             raise AssertionError(f"Size changed unexpectedly: {orig_size} -> {new_size}")
 
-        # Verify patched header parses cleanly and LlmMetadata matches
+        # Verify patched header parses cleanly, LlmMetadata matches, and ALL other section descriptors match verbatim
         verify_root = litertlm_peek.read_litertlm_header(str(tmp_dst), io.StringIO())
-        v_sec = verify_root.SectionMetadata().Objects(llm_idx)
-        assert v_sec.BeginOffset() == sec_llm_begin
-        assert v_sec.EndOffset() == new_llm_end
+        new_sec_snapshot = _section_descriptor_snapshot(verify_root)
+        if len(new_sec_snapshot) != len(orig_sec_snapshot):
+            raise AssertionError(
+                f"Section count changed: {len(orig_sec_snapshot)} -> {len(new_sec_snapshot)}"
+            )
+        for i, (orig_s, new_s) in enumerate(zip(orig_sec_snapshot, new_sec_snapshot)):
+            if i == llm_idx:
+                assert new_s[0] == orig_s[0]
+                assert new_s[1] == sec_llm_begin
+                assert new_s[2] == new_llm_end
+                kv = {k: v for k, _, v in new_s[3]}
+                assert kv.get("sha256") == new_pb_sha256
+            elif new_s != orig_s:
+                raise AssertionError(
+                    f"Non-LlmMetadata section {i} descriptor changed unexpectedly: {orig_s} != {new_s}"
+                )
+
         with tmp_dst.open("rb") as f:
-            f.seek(v_sec.BeginOffset())
-            v_pb = f.read(v_sec.EndOffset() - v_sec.BeginOffset())
+            f.seek(sec_llm_begin)
+            v_pb = f.read(new_llm_end - sec_llm_begin)
         v_meta = llm_metadata_pb2.LlmMetadata()
         v_meta.ParseFromString(v_pb)
         if v_meta.jinja_prompt_template != target_template:
@@ -316,6 +485,9 @@ def patch_litertlm_jinja(
 
         if readonly_output:
             tmp_dst.chmod(0o444)
+        elif in_place and not (orig_mode & 0o222):
+            # Preserve read-only permissions when patching a read-only file in place
+            tmp_dst.chmod(orig_mode)
 
         os.replace(tmp_dst, dst_path)
     except BaseException:
@@ -336,6 +508,7 @@ def patch_litertlm_jinja(
         "untouched_tail_offset": slot_end,
         "untouched_tail_sha256": orig_tail_sha,
         "image_separator": image_separator,
+        "already_patched": False,
     }
 
 
@@ -349,23 +522,53 @@ def main() -> int:
         required=True,
         help="Model family (selects '\\n' vs ' ' image separator)",
     )
+    parser.add_argument(
+        "--force-family",
+        action="store_true",
+        help="Allow patching even if StandaloneBuild metadata indicates a different model family",
+    )
     parser.add_argument("--new-uuid", type=str, default=None, help="Optional explicit system_metadata uuid")
     parser.add_argument("--preserve-uuid", action="store_true", help="Keep original uuid unchanged")
-    parser.add_argument("--save-orig-header", type=Path, default=None, help="Optional backup path for original [0:slot_end) bytes")
+    parser.add_argument(
+        "--uuid-namespace-tag",
+        type=str,
+        default="litertlm-jinja-patch",
+        help="Namespace tag used for deterministic UUIDv5 derivation when --new-uuid is not passed",
+    )
+    parser.add_argument(
+        "--save-orig-header",
+        type=Path,
+        default=None,
+        help="Optional backup path for original [0:slot_end) bytes",
+    )
+    parser.add_argument(
+        "--overwrite-orig-header",
+        action="store_true",
+        help="Allow overwriting an existing --save-orig-header backup file",
+    )
     parser.add_argument("--readonly", action="store_true", help="Mark output file read-only (0444)")
     args = parser.parse_args()
 
     sep = "\n" if args.family == "deepseek-ocr-2" else " "
-    result = patch_litertlm_jinja(
-        args.src,
-        args.dst,
-        image_separator=sep,
-        new_uuid=args.new_uuid,
-        preserve_uuid=args.preserve_uuid,
-        save_orig_header_path=args.save_orig_header,
-        verify_tail=True,
-        readonly_output=args.readonly,
-    )
+    try:
+        result = patch_litertlm_jinja(
+            args.src,
+            args.dst,
+            image_separator=sep,
+            family=args.family,
+            force_family=args.force_family,
+            new_uuid=args.new_uuid,
+            preserve_uuid=args.preserve_uuid,
+            uuid_namespace_tag=args.uuid_namespace_tag,
+            save_orig_header_path=args.save_orig_header,
+            overwrite_orig_header=args.overwrite_orig_header,
+            verify_tail=True,
+            readonly_output=args.readonly,
+        )
+    except (FileNotFoundError, FileExistsError, ValueError, struct.error) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
     print(json.dumps(result, indent=2))
     return 0
 

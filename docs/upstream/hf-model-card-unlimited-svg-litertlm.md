@@ -43,16 +43,16 @@ Key capabilities:
 
 | Release File | Recommended Role | Context | Max Est. Active Tensor* | Disk Size | SHA-256 |
 | :--- | :--- | :---: | :---: | ---: | :--- |
-| **`unlimited-svg-m5-16k-int4_b32.litertlm`** | **Desktop Default (General-Purpose, 16K)** | 16,384 | 192.0 MiB | **2.888 GB** | `0e6f8267049521cff43e182325a71519c949729b844256d42fcaacb56e00944e` |
-| **`unlimited-svg-m5-32k-int8_ch.litertlm`** | **Desktop Max Fidelity / Complex >16K Scenes (32K)** | 32,768 | 192.0 MiB | 3.813 GB | `97a396bba4ca054e3ed0a9d488bc4e3666e7c96af74a76f85c4f1bcd47f0cd4f` |
-| **`unlimited-svg-m4-8k-int4_b32.litertlm`** | **Desktop Compact (<7K Diagrams/Icons, 8K)** | 8,192 | 192.0 MiB | 2.884 GB | `0b2155ebb4472bb415a3b05f604a0014f6958ad78fedc60e6ae40e6b42bf7778` |
-| **`unlimited-svg-m5-32k-int4_b32.litertlm`** | Desktop Compact Ultra-Long (32K, `int4_b32`) | 32,768 | 192.0 MiB | 2.896 GB | `af82649f6eddea43ea205742a2e6a0cf5044c490384ff9d7f7150b3e7fd7260e` |
-| **`unlimited-svg-m5-16k-int8_ch.litertlm`** | Desktop High-Precision (16K, `int8_ch`) | 16,384 | 192.0 MiB | 3.805 GB | `0af2df3b8d775a6d655f95177b058325a5e0227cb0b878d94dd1ee785e70ca2d` |
-| **`unlimited-svg-m4-8k-int8_ch.litertlm`** | Desktop High-Precision (8K, `int8_ch`) | 8,192 | 192.0 MiB | 3.801 GB | `240c7626830d7c61d48cd3c98e10c23200d1fb8f75d45dcf045ad7920069b68e` |
-| **`unlimited-svg-m7-mobile-4k-int4_b32.litertlm`** | **Mobile Default (4K — Physical iPhone 15, iQOO Z10R, OnePlus Pad Lite)** | 4,096 | **96.0 MiB** | **2.734 GB** | `05413944d56f1f9e82df2887a27f83f964f1b1b80f76c3542fa98c8dea4929a9` |
-| **`unlimited-svg-m7-browser-8k-int4_b32.litertlm`** | **Browser WebGPU Default (8K, all-inline, 180–190 approx. tok/s)** | 8,192 | **96.0 MiB** | **2.736 GB** | `765edd0e6231def7fa926cc85f5f343fbfe5f55fb772d48758abcde13d556f1f` |
-| **`unlimited-svg-m7-browser-4k-int4_b32.litertlm`** | Browser WebGPU Low-RAM (4K, 193 approx. tok/s, 9.99 GiB Chrome) | 4,096 | **96.0 MiB** | **2.734 GB** | `c8c56ae63218068a6cafdfb9598a68b85664f1d31d751d74f54df2d829aaf6a8` |
-| **`unlimited-svg-m7-browser-4k-int4_b128.litertlm`** | Browser WebGPU Minimal-RAM (4K, 181 approx. tok/s, 9.05 GiB Chrome) | 4,096 | **96.0 MiB** | **2.507 GB** | `9237d7c3d8a31167c96d23332cbbb168b41d524e518b0379a93faea3cf4a44d1` |
+| **`unlimited-svg-m5-16k-int4_b32.litertlm`** | **Desktop Default (General-Purpose, 16K)** | 16,384 | 192.0 MiB | **2.888 GB** | `cb9e63efc41523aae7f792199dd6c8f29ef5c82709af2fc3433ffcc8d34ae4be` |
+| **`unlimited-svg-m5-32k-int8_ch.litertlm`** | **Desktop Max Fidelity / Complex >16K Scenes (32K)** | 32,768 | 192.0 MiB | 3.813 GB | `1d3ddb586588bd9e7609f3be4f9e53dc1980d20c29ffff6e2632870be0bce678` |
+| **`unlimited-svg-m4-8k-int4_b32.litertlm`** | **Desktop Compact (<7K Diagrams/Icons, 8K)** | 8,192 | 192.0 MiB | 2.884 GB | `9d9d611364cd4a577785db0a45f4bd560c3f6e87ec08789a935b17a021eb1ea3` |
+| **`unlimited-svg-m5-32k-int4_b32.litertlm`** | Desktop Compact Ultra-Long (32K, `int4_b32`) | 32,768 | 192.0 MiB | 2.896 GB | `de1dd79845a0d35043cbacf23b89e8eb4fd39124e2b642f09b1d8b24783e53b8` |
+| **`unlimited-svg-m5-16k-int8_ch.litertlm`** | Desktop High-Precision (16K, `int8_ch`) | 16,384 | 192.0 MiB | 3.805 GB | `71e0da169d8495a8478a6393ef27e1edde5d84164efe29e4f530326fb8a356d0` |
+| **`unlimited-svg-m4-8k-int8_ch.litertlm`** | Desktop High-Precision (8K, `int8_ch`) | 8,192 | 192.0 MiB | 3.801 GB | `e65648e313912e3bccc3759ef7b3f4367a42ff5fa6af45b98f7f639e82d06cff` |
+| **`unlimited-svg-m7-mobile-4k-int4_b32.litertlm`** | **Mobile Default (4K — Physical iPhone 15, iQOO Z10R, OnePlus Pad Lite)** | 4,096 | **96.0 MiB** | **2.734 GB** | `b3a5a9ad913121b9fe840feef7e5b402fbe542897fa03117426c09de67da070f` |
+| **`unlimited-svg-m7-browser-8k-int4_b32.litertlm`** | **Browser WebGPU Default (8K, all-inline, 180–190 approx. tok/s)** | 8,192 | **96.0 MiB** | **2.736 GB** | `b04c32c491aee5b859e57b47d3994e23c86a9eca7c8115fb0fc55b4daa277a18` |
+| **`unlimited-svg-m7-browser-4k-int4_b32.litertlm`** | Browser WebGPU Low-RAM (4K, 193 approx. tok/s, 9.99 GiB Chrome) | 4,096 | **96.0 MiB** | **2.734 GB** | `01e6a23377b405417d50b9b60ff6f755c9c97f14c13220006b219d1244220e22` |
+| **`unlimited-svg-m7-browser-4k-int4_b128.litertlm`** | Browser WebGPU Minimal-RAM (4K, 181 approx. tok/s, 9.05 GiB Chrome) | 4,096 | **96.0 MiB** | **2.507 GB** | `51d8f5fcba3df16b6f2ce1e270d1cab1fe20496b2af0ecc8cf566b9f4a1bfcba` |
 
 *\*Maximum estimated static active tensor size assuming fused `odml.sdpa_transposed` and FP16 vision activations (enforced `<= 96.0 MiB` on mobile/browser presets in [`tests/test_presets_and_buffers.py`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert/blob/main/tests/test_presets_and_buffers.py)).*
 
@@ -144,8 +144,8 @@ Import `unlimited-svg-m7-mobile-4k-int4_b32.litertlm` (`v0.1.1`) into **Google A
 - **Support image:** `ON`
 - **Default max tokens:** **`4096`** *(mandatory: drag the slider to `4096` during import; Gallery's default `1024` fails with `1060 >= 1024` because the `2048×2048` image + `SVG:` prompt takes `1,060` input tokens, and `Max tokens` is read-only after import)*
 - **Default temperature:** `0.00`
-- **Prompt (Ask Image):** Attach an image (pre-padded `2048×2048` for best accuracy) and send `SVG:` *(no need to type `<image_soft_token>`; the `v0.1.1` Jinja template inserts `<image_soft_token> ` automatically)*. Because Gallery's chat bubble renders responses as Markdown/HTML, raw `<svg>...</svg>` XML appears visually blank once finished — tap the **Copy** icon below the response to retrieve the valid SVG XML (verified live on OnePlus Pad Lite CPU: `521`-byte valid `<svg>` in `4.5 min`, `0` crashes).
-- **macOS Google AI Edge Gallery `0.3.0` (`2026-09-18`):** Unsupported (predates `#13133`); use `litert-lm==0.21.0` or Chrome WebGPU on macOS.
+- **Prompt (Ask Image):** Attach an image (pre-padded `2048×2048` for best accuracy) and send `SVG:` *(no need to type `<image_soft_token>`; the `v0.1.1` Jinja template inserts `<image_soft_token> ` automatically)*. Because Gallery's chat bubble renders responses as Markdown/HTML, raw `<svg>...</svg>` XML appears visually blank once finished — tap the **Copy** icon below the response to retrieve the valid SVG XML (verified live on OnePlus Pad Lite CPU at `Temp = 0.00`: `521`-byte valid `<svg>` in `6.3 min`, `0` crashes).
+- **macOS Google AI Edge Gallery `0.3.0` (`2026-09-18`):** Unsupported/unverified for these custom MoE `.litertlm` bundles; use `litert-lm` (`0.20.1`/`0.21.0`) or Chrome WebGPU on macOS.
 
 ---
 

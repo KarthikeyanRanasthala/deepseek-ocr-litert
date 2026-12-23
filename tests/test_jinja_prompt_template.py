@@ -5,6 +5,10 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
+import stat
+import struct
+import subprocess
 import sys
 from pathlib import Path
 
@@ -28,10 +32,82 @@ def _render_strict(template_str: str, messages: list[dict]) -> str:
     return env.from_string(template_str).render(messages=messages)
 
 
+def _build_synthetic_litertlm(
+    tmp_path: Path,
+    name: str = "sample.litertlm",
+    *,
+    standalone_build: str | None = None,
+    template: str | None = None,
+) -> Path:
+    legacy_meta = llm_metadata_pb2.LlmMetadata()
+    legacy_meta.start_token.token_ids.ids.append(0)
+    legacy_meta.stop_tokens.add().token_ids.ids.append(1)
+    legacy_meta.sampler_params.type = sampler_params_pb2.SamplerParameters.GREEDY
+    legacy_meta.max_num_tokens = 4096
+    legacy_meta.llm_model_type.fast_vlm.image_tensor_height = 1024
+    legacy_meta.llm_model_type.fast_vlm.image_tensor_width = 1024
+    legacy_meta.jinja_prompt_template = template or (
+        "{%- for message in messages -%}\n"
+        "{%- if message['content'] is string -%}{{ message['content'] }}\n"
+        "{%- else -%}\n"
+        "{%- for item in message['content'] -%}\n"
+        "{%- if item['type'] == 'text' -%}{{ item['text'] }}{%- endif -%}\n"
+        "{%- endfor -%}\n"
+        "{%- endif -%}\n"
+        "{%- endfor -%}\n"
+    )
+    legacy_meta.min_runtime_version = "0.19.0"
+
+    meta_pb = tmp_path / f"{name}.meta.pb"
+    meta_pb.write_bytes(legacy_meta.SerializeToString())
+
+    fake_tok = tmp_path / f"{name}.tokenizer.json"
+    fake_tok.write_text('{"version": "1.0"}', encoding="utf-8")
+    fake_blob = tmp_path / f"{name}.payload.bin"
+    fake_blob.write_bytes(b"PAYLOAD_SENTINEL_" * 4096)
+
+    out_file = tmp_path / name
+    b = litertlm_builder.LitertLmFileBuilder()
+    b.add_system_metadata(
+        litertlm_builder.Metadata(
+            key="uuid",
+            value="11111111-2222-4333-8444-555555555555",
+            dtype=litertlm_builder.DType.STRING,
+        )
+    )
+    b.add_system_metadata(
+        litertlm_builder.Metadata(
+            key="creation_timestamp",
+            value="2026-12-22T00:00:00+00:00",
+            dtype=litertlm_builder.DType.STRING,
+        )
+    )
+    if standalone_build is not None:
+        b.add_system_metadata(
+            litertlm_builder.Metadata(
+                key="StandaloneBuild",
+                value=standalone_build,
+                dtype=litertlm_builder.DType.STRING,
+            )
+        )
+    b.add_llm_metadata(str(meta_pb))
+    b.add_hf_tokenizer(str(fake_tok))
+    b.add_generic_binary_data(str(fake_blob))
+    with out_file.open("wb") as f:
+        b.build(f, weights_in_model_graph=True)
+    return out_file
+
+
 class TestJinjaPromptTemplate:
     def test_invalid_separator_rejected(self) -> None:
         with pytest.raises(ValueError, match="Unsupported image_separator"):
             build_deepseek_ocr_jinja_template("\t")
+
+    def test_template_uses_list_before_length_for_minja_compat(self) -> None:
+        """litert-lm 0.19.0 and 0.20.x return an iterator from str.split(), requiring | list | length."""
+        for sep in ("\n", " "):
+            tmpl = build_deepseek_ocr_jinja_template(sep)
+            assert ".split('<image_soft_token>') | list | length" in tmpl
 
     @pytest.mark.parametrize(
         "messages,expected",
@@ -80,7 +156,7 @@ class TestJinjaPromptTemplate:
                 ],
                 "<image_soft_token>\nFree OCR.",
             ),
-            # Leading newline already in text does not double into \n\n
+            # Leading LF already in text does not double into \n\n
             (
                 [
                     {
@@ -92,6 +168,19 @@ class TestJinjaPromptTemplate:
                     }
                 ],
                 "<image_soft_token>\nFree OCR.",
+            ),
+            # Leading CRLF already in text does not gain an extra leading \n
+            (
+                [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "image"},
+                            {"type": "text", "text": "\r\nFree OCR."},
+                        ],
+                    }
+                ],
+                "<image_soft_token>\r\nFree OCR.",
             ),
             # Image-only message emits placeholder without trailing newline
             (
@@ -230,6 +319,19 @@ class TestJinjaPromptTemplate:
                 ],
                 "<image_soft_token> SVG:",
             ),
+            # CRLF-prefixed text with space separator still gets the space separator
+            (
+                [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "image"},
+                            {"type": "text", "text": "\r\nSVG:"},
+                        ],
+                    }
+                ],
+                "<image_soft_token> \r\nSVG:",
+            ),
         ],
     )
     def test_unlimited_svg_space_separator_cases(self, messages: list[dict], expected: str) -> None:
@@ -253,92 +355,234 @@ class TestJinjaPromptTemplate:
         assert m_svg.max_num_tokens == 8192
         assert m_svg.llm_model_type.fast_vlm.image_tensor_width == 2048
 
+    def test_live_litert_lm_minja_matches_jinja2(self) -> None:
+        """Exercises C++ MiniJinja via litert_lm Conversation.render_message_to_string when artifact exists."""
+        model = Path(__file__).resolve().parents[1] / "artifacts" / "deepseek-ocr-2-mobile-4k-int4_b32.litertlm"
+        if not model.is_file():
+            pytest.skip("Local mobile .litertlm artifact not present")
 
-def test_patch_litertlm_jinja_preserves_size_and_payload_tail(tmp_path: Path) -> None:
-    """Builds a minimal synthetic .litertlm with legacy Jinja, patches it, and asserts exact invariants."""
-    legacy_meta = llm_metadata_pb2.LlmMetadata()
-    legacy_meta.start_token.token_ids.ids.append(0)
-    legacy_meta.stop_tokens.add().token_ids.ids.append(1)
-    legacy_meta.sampler_params.type = sampler_params_pb2.SamplerParameters.GREEDY
-    legacy_meta.max_num_tokens = 4096
-    legacy_meta.llm_model_type.fast_vlm.image_tensor_height = 1024
-    legacy_meta.llm_model_type.fast_vlm.image_tensor_width = 1024
-    legacy_meta.jinja_prompt_template = (
-        "{%- for message in messages -%}\n"
-        "{%- if message['content'] is string -%}{{ message['content'] }}\n"
-        "{%- else -%}\n"
-        "{%- for item in message['content'] -%}\n"
-        "{%- if item['type'] == 'text' -%}{{ item['text'] }}{%- endif -%}\n"
-        "{%- endfor -%}\n"
-        "{%- endif -%}\n"
-        "{%- endfor -%}\n"
-    )
-    legacy_meta.min_runtime_version = "0.19.0"
+        import litert_lm as lm
 
-    meta_pb = tmp_path / "legacy_meta.pb"
-    meta_pb.write_bytes(legacy_meta.SerializeToString())
+        cases = [
+            {"role": "user", "content": "<image_soft_token>\nFree OCR."},
+            {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "Free OCR."}]},
+            {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "<image_soft_token>\nFree OCR."}]},
+            {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "\nFree OCR."}]},
+            {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "\r\nFree OCR."}]},
+            {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": " SVG:"}]},
+            {"role": "user", "content": [{"type": "text", "text": "Free OCR."}, {"type": "image"}]},
+            {"role": "user", "content": [{"type": "image"}]},
+            {"role": "user", "content": [{"type": "image"}, {"type": "image"}, {"type": "text", "text": "Compare"}]},
+            {"role": "user", "content": [{"type": "text"}, {"type": "audio"}, {"type": "image"}, {"type": "text", "text": "OK"}]},
+        ]
+        with lm.Engine(str(model), backend=lm.Backend.CPU(), max_num_tokens=4096) as eng:
+            for sep in ("\n", " "):
+                tmpl = build_deepseek_ocr_jinja_template(sep)
+                with eng.create_conversation(chat_template=tmpl) as conv:
+                    for msg in cases:
+                        assert conv.render_message_to_string(msg) == _render_strict(tmpl, [msg])
 
-    fake_tok = tmp_path / "tokenizer.json"
-    fake_tok.write_text('{"version": "1.0"}', encoding="utf-8")
-    fake_blob = tmp_path / "payload.bin"
-    fake_blob.write_bytes(b"PAYLOAD_SENTINEL_" * 4096)
 
-    orig_file = tmp_path / "sample.litertlm"
-    b = litertlm_builder.LitertLmFileBuilder()
-    b.add_system_metadata(
-        litertlm_builder.Metadata(key="uuid", value="11111111-2222-4333-8444-555555555555", dtype=litertlm_builder.DType.STRING)
-    )
-    b.add_system_metadata(
-        litertlm_builder.Metadata(key="creation_timestamp", value="2026-12-22T00:00:00+00:00", dtype=litertlm_builder.DType.STRING)
-    )
-    b.add_llm_metadata(str(meta_pb))
-    b.add_hf_tokenizer(str(fake_tok))
-    b.add_generic_binary_data(str(fake_blob))
-    with orig_file.open("wb") as f:
-        b.build(f, weights_in_model_graph=True)
+class TestPatchLitertlmJinja:
+    def test_preserves_size_tail_and_default_idempotency(self, tmp_path: Path) -> None:
+        orig_file = _build_synthetic_litertlm(
+            tmp_path,
+            standalone_build="deepseek-ai/DeepSeek-OCR-2 standalone preset=mobile",
+        )
+        orig_bytes = orig_file.read_bytes()
+        header_backup = tmp_path / "orig_header.bin"
+        patched_file = tmp_path / "sample_patched.litertlm"
 
-    orig_bytes = orig_file.read_bytes()
-    header_backup = tmp_path / "orig_header.bin"
-    patched_file = tmp_path / "sample_patched.litertlm"
+        res = patch_litertlm_jinja(
+            orig_file,
+            patched_file,
+            image_separator="\n",
+            family="deepseek-ocr-2",
+            save_orig_header_path=header_backup,
+            verify_tail=True,
+        )
 
-    res = patch_litertlm_jinja(
-        orig_file,
-        patched_file,
-        image_separator="\n",
-        save_orig_header_path=header_backup,
-        verify_tail=True,
-    )
+        patched_bytes = patched_file.read_bytes()
+        assert len(patched_bytes) == len(orig_bytes)
+        assert res["untouched_tail_offset"] == 32768
+        assert patched_bytes[32768:] == orig_bytes[32768:]
+        assert header_backup.read_bytes() == orig_bytes[:32768]
+        assert res["new_uuid"] != res["old_uuid"]
+        assert res["already_patched"] is False
 
-    patched_bytes = patched_file.read_bytes()
-    assert len(patched_bytes) == len(orig_bytes)
-    assert res["untouched_tail_offset"] == 32768
-    assert patched_bytes[32768:] == orig_bytes[32768:]
-    assert header_backup.read_bytes() == orig_bytes[:32768]
-    assert res["new_uuid"] != res["old_uuid"]
+        # Inspect patched header and verify section 0 sha256 + every non-Jinja field
+        hdr = litertlm_peek.read_litertlm_header(str(patched_file), io.StringIO())
+        sec0 = hdr.SectionMetadata().Objects(0)
+        sec0_pb = patched_bytes[sec0.BeginOffset() : sec0.EndOffset()]
+        sec0_kv = {
+            litertlm_peek.kvp_to_dict(sec0.Items(j))["key"]: litertlm_peek.kvp_to_dict(sec0.Items(j))["value"]
+            for j in range(sec0.ItemsLength())
+        }
+        assert sec0_kv["sha256"] == hashlib.sha256(sec0_pb).hexdigest()
 
-    # Inspect patched header and verify section 0 sha256 + every non-Jinja field
-    hdr = litertlm_peek.read_litertlm_header(str(patched_file), io.StringIO())
-    sec0 = hdr.SectionMetadata().Objects(0)
-    sec0_pb = patched_bytes[sec0.BeginOffset() : sec0.EndOffset()]
-    sec0_kv = {
-        litertlm_peek.kvp_to_dict(sec0.Items(j))["key"]: litertlm_peek.kvp_to_dict(sec0.Items(j))["value"]
-        for j in range(sec0.ItemsLength())
-    }
-    assert sec0_kv["sha256"] == hashlib.sha256(sec0_pb).hexdigest()
+        parsed = llm_metadata_pb2.LlmMetadata()
+        parsed.ParseFromString(sec0_pb)
+        assert parsed.jinja_prompt_template == build_deepseek_ocr_jinja_template("\n")
+        assert parsed.max_num_tokens == 4096
+        assert parsed.llm_model_type.fast_vlm.image_tensor_height == 1024
+        assert parsed.min_runtime_version == "0.19.0"
 
-    parsed = llm_metadata_pb2.LlmMetadata()
-    parsed.ParseFromString(sec0_pb)
-    assert parsed.jinja_prompt_template == build_deepseek_ocr_jinja_template("\n")
-    assert parsed.max_num_tokens == 4096
-    assert parsed.llm_model_type.fast_vlm.image_tensor_height == 1024
-    assert parsed.min_runtime_version == "0.19.0"
+        # Default re-patch in place (new_uuid=None) is truly idempotent: no UUID churn, no SHA change
+        res2 = patch_litertlm_jinja(
+            patched_file,
+            patched_file,
+            image_separator="\n",
+            family="deepseek-ocr-2",
+            verify_tail=True,
+        )
+        assert res2["already_patched"] is True
+        assert res2["new_uuid"] == res["new_uuid"]
+        assert res2["sha256"] == res["sha256"]
 
-    # Re-patching in place with explicit uuid is idempotent
-    res2 = patch_litertlm_jinja(
-        patched_file,
-        patched_file,
-        image_separator="\n",
-        new_uuid=res["new_uuid"],
-        verify_tail=True,
-    )
-    assert res2["sha256"] == res["sha256"]
+    def test_rejects_backup_path_aliasing_source_or_dest(self, tmp_path: Path) -> None:
+        src = _build_synthetic_litertlm(tmp_path)
+        orig_bytes = src.read_bytes()
+        dst = tmp_path / "out.litertlm"
+
+        with pytest.raises(ValueError, match="aliases source"):
+            patch_litertlm_jinja(src, dst, image_separator="\n", save_orig_header_path=src)
+        assert src.read_bytes() == orig_bytes
+
+        # Hard link to source must also be rejected
+        hardlink = tmp_path / "src_hardlink.litertlm"
+        os.link(src, hardlink)
+        with pytest.raises(ValueError, match="aliases source"):
+            patch_litertlm_jinja(src, dst, image_separator="\n", save_orig_header_path=hardlink)
+        assert src.read_bytes() == orig_bytes
+
+        # Aliasing destination must also be rejected
+        with pytest.raises(ValueError, match="aliases destination"):
+            patch_litertlm_jinja(src, dst, image_separator="\n", save_orig_header_path=dst)
+
+    def test_refuses_to_overwrite_existing_header_backup_by_default(self, tmp_path: Path) -> None:
+        src = _build_synthetic_litertlm(tmp_path)
+        backup = tmp_path / "orig.hdr32k"
+        backup.write_bytes(b"KEEP_ME")
+        dst = tmp_path / "out.litertlm"
+
+        with pytest.raises(FileExistsError, match="Header backup already exists"):
+            patch_litertlm_jinja(src, dst, image_separator="\n", save_orig_header_path=backup)
+        assert backup.read_bytes() == b"KEEP_ME"
+
+        # Explicit overwrite succeeds
+        patch_litertlm_jinja(
+            src,
+            dst,
+            image_separator="\n",
+            save_orig_header_path=backup,
+            overwrite_orig_header=True,
+        )
+        assert len(backup.read_bytes()) == 32768
+
+    def test_validation_guards_uuid_family_symlink_and_alignment(self, tmp_path: Path) -> None:
+        src = _build_synthetic_litertlm(
+            tmp_path,
+            standalone_build="baidu/Unlimited-SVG standalone preset=mobile",
+        )
+        dst = tmp_path / "out.litertlm"
+
+        # Invalid UUID rejected
+        with pytest.raises(ValueError, match="Invalid UUID syntax"):
+            patch_litertlm_jinja(src, dst, image_separator=" ", new_uuid="not-a-uuid")
+
+        # Family mismatch against StandaloneBuild rejected unless force_family=True
+        with pytest.raises(ValueError, match="Family mismatch"):
+            patch_litertlm_jinja(src, dst, image_separator="\n", family="deepseek-ocr-2")
+        res_forced = patch_litertlm_jinja(
+            src, dst, image_separator="\n", family="deepseek-ocr-2", force_family=True
+        )
+        assert res_forced["already_patched"] is False
+
+        # Symlink destination rejected
+        sym_dst = tmp_path / "symlink.litertlm"
+        sym_dst.symlink_to(dst)
+        with pytest.raises(ValueError, match="Refusing to replace symlink"):
+            patch_litertlm_jinja(src, sym_dst, image_separator=" ")
+
+        # Read-only source patched in-place preserves 0444 permissions
+        ro_src = _build_synthetic_litertlm(tmp_path, name="readonly.litertlm")
+        ro_src.chmod(0o444)
+        patch_litertlm_jinja(ro_src, ro_src, image_separator=" ")
+        assert stat.S_IMODE(ro_src.stat().st_mode) == 0o444
+
+        # Misaligned section 0 beginOffset (16385) rejected
+        bad_align = tmp_path / "misaligned.litertlm"
+        raw = bytearray(src.read_bytes())
+        # Corrupt the uint64 value 16384 in FlatBuffer header table to 16385
+        needle = struct.pack("<Q", 16384)
+        idx = raw.find(needle, litertlm_core.HEADER_BEGIN_BYTE_OFFSET, 16384)
+        assert idx > 0
+        raw[idx : idx + 8] = struct.pack("<Q", 16385)
+        bad_align.write_bytes(raw)
+        with pytest.raises(ValueError, match="misaligned"):
+            patch_litertlm_jinja(bad_align, tmp_path / "bad_out.litertlm", image_separator=" ")
+
+    def test_cli_uuid_namespace_tag_and_clean_error_exit(self, tmp_path: Path) -> None:
+        script = Path(__file__).resolve().parents[1] / "scripts" / "patch_litertlm_jinja.py"
+        src = _build_synthetic_litertlm(
+            tmp_path,
+            standalone_build="baidu/Unlimited-SVG standalone preset=mobile",
+        )
+        out1 = tmp_path / "cli_out1.litertlm"
+        out2 = tmp_path / "cli_out2.litertlm"
+
+        p1 = subprocess.run(
+            [
+                sys.executable,
+                str(script),
+                "--src",
+                str(src),
+                "--dst",
+                str(out1),
+                "--family",
+                "unlimited-svg",
+                "--uuid-namespace-tag",
+                "unlimited-svg:v0.1.1",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        p2 = subprocess.run(
+            [
+                sys.executable,
+                str(script),
+                "--src",
+                str(src),
+                "--dst",
+                str(out2),
+                "--family",
+                "unlimited-svg",
+                "--uuid-namespace-tag",
+                "unlimited-svg:v0.1.1",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert p1.stdout and p2.stdout
+        assert out1.read_bytes() == out2.read_bytes()
+
+        # Missing file returns exit code 2 with concise stderr (no Python traceback)
+        p_err = subprocess.run(
+            [
+                sys.executable,
+                str(script),
+                "--src",
+                str(tmp_path / "nonexistent.litertlm"),
+                "--dst",
+                str(tmp_path / "x.litertlm"),
+                "--family",
+                "unlimited-svg",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert p_err.returncode == 2
+        assert "Traceback" not in p_err.stderr
+        assert "error:" in p_err.stderr

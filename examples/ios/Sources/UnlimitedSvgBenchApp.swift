@@ -94,7 +94,7 @@ private final class SvgXmlValidator: NSObject, XMLParserDelegate {
     }
 }
 
-final class BenchState: ObservableObject {
+final class BenchState: ObservableObject, @unchecked Sendable {
     @Published var backend: String = "gpu"
     @Published var running: Bool = false
     @Published var logText: String = ""
@@ -251,6 +251,7 @@ final class BenchState: ObservableObject {
         return (valid, svg)
     }
 
+    @MainActor
     func handleLaunchArguments() {
         guard !launched else { return }
         launched = true
@@ -295,12 +296,15 @@ final class BenchState: ObservableObject {
         }
     }
 
+    @MainActor
     func startRun(exitOnFinish: Bool = false) {
         guard !running else { return }
         running = true
+        let prevIdleTimerDisabled = UIApplication.shared.isIdleTimerDisabled
         UIApplication.shared.isIdleTimerDisabled = true
         let selectedBackend = backend.lowercased()
-        let modelURL = docsDir().appendingPathComponent(modelFileName)
+        let keepModelFileName = modelFileName
+        let modelURL = docsDir().appendingPathComponent(keepModelFileName)
         let imageURL = docsDir().appendingPathComponent(imageFileName)
         let ctxLen = max(512, maxNumTokens)
         let repeats = max(1, repeatCount)
@@ -329,7 +333,7 @@ final class BenchState: ObservableObject {
             var exitCode: Int32 = 1
             defer {
                 DispatchQueue.main.async {
-                    UIApplication.shared.isIdleTimerDisabled = false
+                    UIApplication.shared.isIdleTimerDisabled = prevIdleTimerDisabled
                     self.running = false
                 }
                 if exitOnFinish {
@@ -362,7 +366,7 @@ final class BenchState: ObservableObject {
             if doCleanStorage {
                 let fm = FileManager.default
                 if let docsItems = try? fm.contentsOfDirectory(at: self.docsDir(), includingPropertiesForKeys: nil) {
-                    for item in docsItems where item.pathExtension.lowercased() == "litertlm" && item.lastPathComponent != self.modelFileName {
+                    for item in docsItems where item.pathExtension.lowercased() == "litertlm" && item.lastPathComponent != keepModelFileName {
                         try? fm.removeItem(at: item)
                         self.log("CLEAN_STORAGE removed old model \(item.lastPathComponent)")
                     }
