@@ -28,6 +28,7 @@ Standalone, direct-from-checkpoint **`.litertlm`** conversions of [**`deepseek-a
 - **Architecture:** `DeepEncoderV2` (`1024×1024` `SAM ViT-B` + 24-layer `Qwen2-0.5B` visual causal flow with adaptive max-normalized FP16 RMSNorm + `896→1280` projector + `view_seperator` → `257` vision tokens) + 12-layer / 64-expert / top-6 sparse `CUSTOM "moe"` DeepSeek-V2 decoder (`odml.sdpa_transposed` + `odml.cache_update`, inline FP32 NeoX RoPE, `prefer_activation_type: fp32` on decoder).
 - **Verified Numerical Parity:** PyTorch FP32 `cos = 1.00000000` (`max_err <= 7.53e-05`) across all `DeepEncoderV2` stages and real-weight decoder logits (`seq_len=4`, PyTorch FP32: `cos = 1.00000000`, `top1_match = True`); Apple Metal GPU `100%` accelerated (`w_fp16 / a_fp32` `cos = 0.99999987`, `520.5 ms`; `w_fp16 / a_fp16` with adaptive max-normalized RMSNorm eliminating both Qwen2 layer 2–23 FP16 overflow [`max_abs = 649.25`, unscaled `cos = 0.0930`] and subnormal `eps` underflow: **`cos = 0.9916–0.9989`** across 9 test inputs [6 document/figure images + 3 solid-color canvases], `0.998338` on `fig1.png` at `367.3 ms` warm).
 - **Source & Conversion Tooling:** [`KarthikeyanRanasthala/deepseek-ocr-litert`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert) ([`scripts/build_deepseek_ocr2.py`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert/blob/main/scripts/build_deepseek_ocr2.py), Apache-2.0; deterministic `--source-date-epoch 1797897600`).
+- **Release:** `v0.2.1` *(metadata-only Jinja template update for structured image callers such as Google AI Edge Gallery `1.0.25` CPU; bytes `>= 32,768` are bit-for-bit identical to immutable `v0.2.0`)*.
 - **In-Browser WebGPU Demo:** [`karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-WebGPU`](https://huggingface.co/spaces/karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-WebGPU).
 
 ---
@@ -44,10 +45,10 @@ Standalone, direct-from-checkpoint **`.litertlm`** conversions of [**`deepseek-a
 *\*Maximum estimated static active tensor size assuming fused `odml.sdpa_transposed` and FP16 vision activations.*
 
 ```text
-73a41df94347e6c3eab90dee976f2b0de64cd8e9f6855b0ce6679d7e00ffa296  deepseek-ocr-2-8k-int4_b32.litertlm
-560c25f79400825fd49842fd5ab97169ebcdc48eab09ae29427a3de9cda65c17  deepseek-ocr-2-8k-int8_ch.litertlm
-72a601cb9625743357b93050acb0268e65bea093a349c3848a9a00601912de19  deepseek-ocr-2-mobile-4k-int4_b32.litertlm
-7ae2c2cb2974776b991b79790ede87bffb60ec4c4dce4c20d32b6feef05b00a8  deepseek-ocr-2-browser-8k-int4_b32.litertlm
+d50fdf79a755b9c20c877df3f78b696a2ccee561a0e0775279e8ea6d45825ae6  deepseek-ocr-2-8k-int4_b32.litertlm
+eead6e348633996115fcf72ba62116821503d3455aa6818f950266a9bc3a530c  deepseek-ocr-2-8k-int8_ch.litertlm
+3c27638be312aac2dfcb829ce93f020079e13b3503837dadd6468176b792f5ae  deepseek-ocr-2-mobile-4k-int4_b32.litertlm
+c43245b75c04fccb7cff3e9e334b3fb9cc108cb84b6e75fd351cb8d512c77074  deepseek-ocr-2-browser-8k-int4_b32.litertlm
 ```
 
 ---
@@ -131,6 +132,17 @@ with tempfile.TemporaryDirectory() as td:
             for chunk in chat.send_message_stream(msg):
                 print(chunk, end="", flush=True)
 ```
+
+### 4. Google AI Edge Gallery (`1.0.25` Android — CPU Only)
+
+Import `deepseek-ocr-2-mobile-4k-int4_b32.litertlm` (`v0.2.1`) into **Google AI Edge Gallery `1.0.25`** (Android Play Store) with these exact settings **at import time** *(Max tokens is read-only after import)*:
+
+- **Backend:** **CPU only** *(Gallery defaults newly imported models to CPU; selecting **GPU** in Gallery `1.0.25` triggers an upstream ML Drift IR abort at `convert_embedding_lookup.cc:233` tracked in [`google-ai-edge/LiteRT#13459`](https://github.com/google-ai-edge/LiteRT/issues/13459#issuecomment-7991069641) — use standalone `litertlm-android:0.21.0` for Android GPU acceleration)*.
+- **Support image:** `ON`
+- **Default max tokens:** `4096` *(drag the slider to `4096` during import; `Max tokens` is read-only after import)*
+- **Default temperature:** `0.00`
+- **Prompt (Ask Image):** Attach a document image (pre-padded `1024×1024` for best accuracy) and send `<|grounding|>Convert the document to markdown.` or `Free OCR.` *(no need to type `<image_soft_token>`; the `v0.2.1` Jinja template inserts `<image_soft_token>\n` automatically; verified live on OnePlus Pad Lite CPU in `2.7 min` on `samples/ocr_invoice_1024.png` with `0` crashes)*.
+- **macOS Google AI Edge Gallery `0.3.0` (`2026-09-18`):** Unsupported (predates `#13133`); use `litert-lm==0.21.0` or Chrome WebGPU on macOS.
 
 ---
 

@@ -6,8 +6,9 @@ Standalone, direct-from-checkpoint, architecture-level **LiteRT / LiteRT-LM** co
 
 > **Core Project Direction:** We build optimized `.litertlm` artifacts and reproducible conversion tooling targeting **Google's unmodified official LiteRT-LM runtimes** (`litert-lm==0.21.0`, `litertlm-android:0.21.0`, `CLiteRTLM.xcframework v0.21.0`, `@litert-lm/core@0.22.0-nightly.20261220`) — **not** another custom inference runtime or SDK wrapper.  
 > **Prebuilt `.litertlm` Models:**
-> - **`Unlimited-SVG` (v0.1.0, 10 artifacts):** [`karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM`](https://huggingface.co/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM) · **Live WebGPU Demo:** [`karthikeyan-ranasthala/Unlimited-SVG-LiteRT-WebGPU`](https://huggingface.co/spaces/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-WebGPU)
-> - **`DeepSeek-OCR-2` (Milestone 8A, 4 artifacts):** [`karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-LM`](https://huggingface.co/karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-LM) · **Live WebGPU Demo:** [`karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-WebGPU`](https://huggingface.co/spaces/karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-WebGPU)
+> - **`Unlimited-SVG` (`v0.1.1` / immutable `v0.1.0`, 10 artifacts):** [`karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM`](https://huggingface.co/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM) · **Live WebGPU Demo:** [`karthikeyan-ranasthala/Unlimited-SVG-LiteRT-WebGPU`](https://huggingface.co/spaces/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-WebGPU)
+> - **`DeepSeek-OCR-2` (`v0.2.1` / immutable `v0.2.0`, 4 artifacts):** [`karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-LM`](https://huggingface.co/karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-LM) · **Live WebGPU Demo:** [`karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-WebGPU`](https://huggingface.co/spaces/karthikeyan-ranasthala/DeepSeek-OCR-2-LiteRT-WebGPU)
+> - **Google AI Edge Gallery (`1.0.25` Android):** **CPU only** (`Support image = ON`, `Max tokens = 4096` set at import time, `Temp = 0.00`). Gallery GPU aborts on inline `FLOAT32` RoPE tables ([`LiteRT#13459`](https://github.com/google-ai-edge/LiteRT/issues/13459#issuecomment-7991069641)); use standalone `litertlm-android:0.21.0` for Android GPU. macOS Gallery `0.3.0` is unsupported.
 
 ---
 

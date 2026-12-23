@@ -1,4 +1,4 @@
-73a41df94347e6c3eab90dee976f2b0de64cd8e9f6855b0ce6679d7e00ffa296  deepseek-ocr-2-8k-int4_b32.litertlm
-560c25f79400825fd49842fd5ab97169ebcdc48eab09ae29427a3de9cda65c17  deepseek-ocr-2-8k-int8_ch.litertlm
-72a601cb9625743357b93050acb0268e65bea093a349c3848a9a00601912de19  deepseek-ocr-2-mobile-4k-int4_b32.litertlm
-7ae2c2cb2974776b991b79790ede87bffb60ec4c4dce4c20d32b6feef05b00a8  deepseek-ocr-2-browser-8k-int4_b32.litertlm
+d50fdf79a755b9c20c877df3f78b696a2ccee561a0e0775279e8ea6d45825ae6  deepseek-ocr-2-8k-int4_b32.litertlm
+eead6e348633996115fcf72ba62116821503d3455aa6818f950266a9bc3a530c  deepseek-ocr-2-8k-int8_ch.litertlm
+3c27638be312aac2dfcb829ce93f020079e13b3503837dadd6468176b792f5ae  deepseek-ocr-2-mobile-4k-int4_b32.litertlm
+c43245b75c04fccb7cff3e9e334b3fb9cc108cb84b6e75fd351cb8d512c77074  deepseek-ocr-2-browser-8k-int4_b32.litertlm

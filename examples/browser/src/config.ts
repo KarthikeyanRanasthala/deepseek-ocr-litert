@@ -12,7 +12,7 @@ export interface ModelPreset {
 }
 
 const MODEL_BASE_URL =
-  'https://huggingface.co/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM/resolve/v0.1.0/';
+  'https://huggingface.co/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-LM/resolve/v0.1.1/';
 
 export const MODEL_PRESETS: readonly ModelPreset[] = [
   {
@@ -21,7 +21,7 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     tag: 'Recommended',
     detail: 'Longest output, for detailed images',
     url: `${MODEL_BASE_URL}unlimited-svg-m7-browser-8k-int4_b32.litertlm`,
-    sha256: 'f09ebb118ecb033227aa4a793bf4873fd6b2c235a16fa69e39ba9db85615163f',
+    sha256: '765edd0e6231def7fa926cc85f5f343fbfe5f55fb772d48758abcde13d556f1f',
     size: 2736413584,
     maxNumTokens: 8192,
   },
@@ -31,7 +31,7 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     tag: 'Lower RAM',
     detail: 'Same accuracy, shorter output',
     url: `${MODEL_BASE_URL}unlimited-svg-m7-browser-4k-int4_b32.litertlm`,
-    sha256: '7a54e1a06a7280733731215ce58bacef97e6f18ae0a3a7922ce2b34a9818ded4',
+    sha256: 'c8c56ae63218068a6cafdfb9598a68b85664f1d31d751d74f54df2d829aaf6a8',
     size: 2734316432,
     maxNumTokens: 4096,
   },
@@ -41,7 +41,7 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     tag: 'Minimal RAM',
     detail: 'Smallest download, slightly less accurate',
     url: `${MODEL_BASE_URL}unlimited-svg-m7-browser-4k-int4_b128.litertlm`,
-    sha256: '1ebe9a1a915fd9d22ef09d0b3956e8c2aca21bc08dd7fb8c6177c0cafa15ded6',
+    sha256: '9237d7c3d8a31167c96d23332cbbb168b41d524e518b0379a93faea3cf4a44d1',
     size: 2507234192,
     maxNumTokens: 4096,
   },

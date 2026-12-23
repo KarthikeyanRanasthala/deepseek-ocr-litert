@@ -22,7 +22,7 @@ base_model_relation: quantized
 
 # Unlimited-SVG for LiteRT-LM (Sparse Top-6 MoE + FP16 2048×2048 DeepEncoder, 4K / 8K / 16K / 32K)
 
-> **Release:** [`v0.1.0`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert/releases/tag/v0.1.0) · **Source Repo:** [`KarthikeyanRanasthala/deepseek-ocr-litert`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert) · **Live Browser WebGPU Demo:** [`karthikeyan-ranasthala/Unlimited-SVG-LiteRT-WebGPU`](https://huggingface.co/spaces/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-WebGPU)  
+> **Release:** [`v0.1.1`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert/releases/tag/v0.1.1) *(metadata-only Jinja patch for Google AI Edge Gallery CPU compatibility; bytes `>= 32,768` are bit-identical to immutable [`v0.1.0`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert/releases/tag/v0.1.0))* · **Source Repo:** [`KarthikeyanRanasthala/deepseek-ocr-litert`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert) · **Live Browser WebGPU Demo:** [`karthikeyan-ranasthala/Unlimited-SVG-LiteRT-WebGPU`](https://huggingface.co/spaces/karthikeyan-ranasthala/Unlimited-SVG-LiteRT-WebGPU)  
 > **Base Model:** [`baidu/Unlimited-SVG`](https://huggingface.co/baidu/Unlimited-SVG) (`rev 63a509cb`, MIT License, Copyright (c) 2026 Baidu)  
 > **Verified Official Runtimes (Physical Hardware Only):** Unmodified `litert-lm==0.21.0` (MacBook Pro M4 Pro Dawn WebGPU-over-Metal GPU & CPU), `CLiteRTLM.xcframework v0.21.0` (physical iPhone 15 native Metal GPU, single-fixture smoke), `litertlm-android:0.21.0` (physical iQOO Z10R CPU & Mali-G615 OpenCL GPU; physical OnePlus Pad Lite CPU & Mali-G57 OpenCL GPU — single-fixture smoke), and `@litert-lm/core@0.22.0-nightly.20261220` (Chrome WebGPU on M4 Pro). Primary compute graphs are **100% GPU-delegated** (`prefill_1060` 711/711, `decode` 684/684, `vision_encoder` 6,555/6,555 → `LITERT_CL` on Android Mali; 0 runtime CPU-fallback warnings on macOS/WebGPU; iPhone 15 verified via backend selection & cache serialization); the lightweight 4-node `vision_adapter` and `embedder` run on CPU XNNPACK inside `litert-lm` by design.
 
@@ -43,16 +43,16 @@ Key capabilities:
 
 | Release File | Recommended Role | Context | Max Est. Active Tensor* | Disk Size | SHA-256 |
 | :--- | :--- | :---: | :---: | ---: | :--- |
-| **`unlimited-svg-m5-16k-int4_b32.litertlm`** | **Desktop Default (General-Purpose, 16K)** | 16,384 | 192.0 MiB | **2.888 GB** | `e25a2335f43c94a735706d6ca4c0639afecb2db42296297d00b931c35677824e` |
-| **`unlimited-svg-m5-32k-int8_ch.litertlm`** | **Desktop Max Fidelity / Complex >16K Scenes (32K)** | 32,768 | 192.0 MiB | 3.813 GB | `9ab951c0ac9282d5c2585c416e34a4aa0fedc96c6ca1f3e77d98512f26a470da` |
-| **`unlimited-svg-m4-8k-int4_b32.litertlm`** | **Desktop Compact (<7K Diagrams/Icons, 8K)** | 8,192 | 192.0 MiB | 2.884 GB | `1cc94d0b70ae0b211fa8d83de006491f8094768a6824d4844b3f487df4684f79` |
-| **`unlimited-svg-m5-32k-int4_b32.litertlm`** | Desktop Compact Ultra-Long (32K, `int4_b32`) | 32,768 | 192.0 MiB | 2.896 GB | `bc762df0184157331032f21ded9e01c7df6b67e93508cafb3e5d89de0a5c2a4d` |
-| **`unlimited-svg-m5-16k-int8_ch.litertlm`** | Desktop High-Precision (16K, `int8_ch`) | 16,384 | 192.0 MiB | 3.805 GB | `7197a196d2886cfd5ed686d71bf33404d05faf8bf37296cddf1fa75347868bf8` |
-| **`unlimited-svg-m4-8k-int8_ch.litertlm`** | Desktop High-Precision (8K, `int8_ch`) | 8,192 | 192.0 MiB | 3.801 GB | `d9affd301d4ccb5818b2f5cfabba83e98992fa374bc08d06c7315db51770aa01` |
-| **`unlimited-svg-m7-mobile-4k-int4_b32.litertlm`** | **Mobile Default (4K — Physical iPhone 15, iQOO Z10R, OnePlus Pad Lite)** | 4,096 | **96.0 MiB** | **2.734 GB** | `56f8a7fd931b4c1a65883968284689523f21434da6822408bf9ef88cc29dd032` |
-| **`unlimited-svg-m7-browser-8k-int4_b32.litertlm`** | **Browser WebGPU Default (8K, all-inline, 180–190 approx. tok/s)** | 8,192 | **96.0 MiB** | **2.736 GB** | `f09ebb118ecb033227aa4a793bf4873fd6b2c235a16fa69e39ba9db85615163f` |
-| **`unlimited-svg-m7-browser-4k-int4_b32.litertlm`** | Browser WebGPU Low-RAM (4K, 193 approx. tok/s, 9.99 GiB Chrome) | 4,096 | **96.0 MiB** | **2.734 GB** | `7a54e1a06a7280733731215ce58bacef97e6f18ae0a3a7922ce2b34a9818ded4` |
-| **`unlimited-svg-m7-browser-4k-int4_b128.litertlm`** | Browser WebGPU Minimal-RAM (4K, 181 approx. tok/s, 9.05 GiB Chrome) | 4,096 | **96.0 MiB** | **2.507 GB** | `1ebe9a1a915fd9d22ef09d0b3956e8c2aca21bc08dd7fb8c6177c0cafa15ded6` |
+| **`unlimited-svg-m5-16k-int4_b32.litertlm`** | **Desktop Default (General-Purpose, 16K)** | 16,384 | 192.0 MiB | **2.888 GB** | `0e6f8267049521cff43e182325a71519c949729b844256d42fcaacb56e00944e` |
+| **`unlimited-svg-m5-32k-int8_ch.litertlm`** | **Desktop Max Fidelity / Complex >16K Scenes (32K)** | 32,768 | 192.0 MiB | 3.813 GB | `97a396bba4ca054e3ed0a9d488bc4e3666e7c96af74a76f85c4f1bcd47f0cd4f` |
+| **`unlimited-svg-m4-8k-int4_b32.litertlm`** | **Desktop Compact (<7K Diagrams/Icons, 8K)** | 8,192 | 192.0 MiB | 2.884 GB | `0b2155ebb4472bb415a3b05f604a0014f6958ad78fedc60e6ae40e6b42bf7778` |
+| **`unlimited-svg-m5-32k-int4_b32.litertlm`** | Desktop Compact Ultra-Long (32K, `int4_b32`) | 32,768 | 192.0 MiB | 2.896 GB | `af82649f6eddea43ea205742a2e6a0cf5044c490384ff9d7f7150b3e7fd7260e` |
+| **`unlimited-svg-m5-16k-int8_ch.litertlm`** | Desktop High-Precision (16K, `int8_ch`) | 16,384 | 192.0 MiB | 3.805 GB | `0af2df3b8d775a6d655f95177b058325a5e0227cb0b878d94dd1ee785e70ca2d` |
+| **`unlimited-svg-m4-8k-int8_ch.litertlm`** | Desktop High-Precision (8K, `int8_ch`) | 8,192 | 192.0 MiB | 3.801 GB | `240c7626830d7c61d48cd3c98e10c23200d1fb8f75d45dcf045ad7920069b68e` |
+| **`unlimited-svg-m7-mobile-4k-int4_b32.litertlm`** | **Mobile Default (4K — Physical iPhone 15, iQOO Z10R, OnePlus Pad Lite)** | 4,096 | **96.0 MiB** | **2.734 GB** | `05413944d56f1f9e82df2887a27f83f964f1b1b80f76c3542fa98c8dea4929a9` |
+| **`unlimited-svg-m7-browser-8k-int4_b32.litertlm`** | **Browser WebGPU Default (8K, all-inline, 180–190 approx. tok/s)** | 8,192 | **96.0 MiB** | **2.736 GB** | `765edd0e6231def7fa926cc85f5f343fbfe5f55fb772d48758abcde13d556f1f` |
+| **`unlimited-svg-m7-browser-4k-int4_b32.litertlm`** | Browser WebGPU Low-RAM (4K, 193 approx. tok/s, 9.99 GiB Chrome) | 4,096 | **96.0 MiB** | **2.734 GB** | `c8c56ae63218068a6cafdfb9598a68b85664f1d31d751d74f54df2d829aaf6a8` |
+| **`unlimited-svg-m7-browser-4k-int4_b128.litertlm`** | Browser WebGPU Minimal-RAM (4K, 181 approx. tok/s, 9.05 GiB Chrome) | 4,096 | **96.0 MiB** | **2.507 GB** | `9237d7c3d8a31167c96d23332cbbb168b41d524e518b0379a93faea3cf4a44d1` |
 
 *\*Maximum estimated static active tensor size assuming fused `odml.sdpa_transposed` and FP16 vision activations (enforced `<= 96.0 MiB` on mobile/browser presets in [`tests/test_presets_and_buffers.py`](https://github.com/KarthikeyanRanasthala/deepseek-ocr-litert/blob/main/tests/test_presets_and_buffers.py)).*
 
@@ -135,6 +135,17 @@ litert-lm run --from-huggingface-repo karthikeyan-ranasthala/Unlimited-SVG-LiteR
   --attachment samples/play_icon.png \
   --prompt "<image_soft_token> SVG:"
 ```
+
+### Google AI Edge Gallery (`1.0.25` Android — CPU Only)
+
+Import `unlimited-svg-m7-mobile-4k-int4_b32.litertlm` (`v0.1.1`) into **Google AI Edge Gallery `1.0.25`** (Android Play Store) with these exact settings **at import time** *(Max tokens is read-only after import)*:
+
+- **Backend:** **CPU only** *(Gallery defaults newly imported models to CPU; selecting **GPU** in Gallery `1.0.25` triggers an upstream ML Drift IR abort at `convert_embedding_lookup.cc:233` tracked in [`google-ai-edge/LiteRT#13459`](https://github.com/google-ai-edge/LiteRT/issues/13459#issuecomment-7991069641) — use standalone `litertlm-android:0.21.0` for Android GPU acceleration)*.
+- **Support image:** `ON`
+- **Default max tokens:** **`4096`** *(mandatory: drag the slider to `4096` during import; Gallery's default `1024` fails with `1060 >= 1024` because the `2048×2048` image + `SVG:` prompt takes `1,060` input tokens, and `Max tokens` is read-only after import)*
+- **Default temperature:** `0.00`
+- **Prompt (Ask Image):** Attach an image (pre-padded `2048×2048` for best accuracy) and send `SVG:` *(no need to type `<image_soft_token>`; the `v0.1.1` Jinja template inserts `<image_soft_token> ` automatically)*. Because Gallery's chat bubble renders responses as Markdown/HTML, raw `<svg>...</svg>` XML appears visually blank once finished — tap the **Copy** icon below the response to retrieve the valid SVG XML (verified live on OnePlus Pad Lite CPU: `521`-byte valid `<svg>` in `4.5 min`, `0` crashes).
+- **macOS Google AI Edge Gallery `0.3.0` (`2026-09-18`):** Unsupported (predates `#13133`); use `litert-lm==0.21.0` or Chrome WebGPU on macOS.
 
 ---
 

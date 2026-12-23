@@ -536,6 +536,47 @@ def export_embedder_standalone(
     return m_p, w_p, {"quant": quant, "model_bytes": m_p.stat().st_size, "weights_bytes": w_p.stat().st_size}
 
 
+def build_deepseek_ocr_jinja_template(image_separator: str = "\n") -> str:
+    """Builds the LiteRT-LM MiniJinja prompt template for DeepSeek-OCR / Unlimited-SVG.
+
+    Behavior:
+    - Plain string ``message['content']`` is passed through verbatim.
+    - Structured list ``message['content']`` preserves explicit ``<image_soft_token>``
+      placeholders verbatim (100% backwards-compatible with legacy CLI/Web/mobile callers).
+    - When a message contains more structured ``{"type": "image"}`` parts than explicit
+      ``<image_soft_token>`` occurrences in that message's text parts (e.g. Google AI Edge
+      Gallery or standard LiteRT-LM ``Contents.of(Image, Text)`` callers), missing
+      ``<image_soft_token>`` placeholders are prepended image-first using ``image_separator``
+      (``"\\n"`` for DeepSeek-OCR-2, ``" "`` for Unlimited-SVG) without doubling a leading
+      separator.
+    """
+    if image_separator not in ("\n", " "):
+        raise ValueError(f"Unsupported image_separator {image_separator!r}; expected '\\n' or ' '")
+    sep_lit = repr(image_separator)
+    return (
+        "{%- set sep = " + sep_lit + " -%}\n"
+        "{%- for message in messages -%}\n"
+        "{%- if 'content' in message and message['content'] is string -%}{{ message['content'] }}\n"
+        "{%- elif 'content' in message and message['content'] -%}\n"
+        "{%- set ns = namespace(images=0, text='') -%}\n"
+        "{%- for item in message['content'] -%}\n"
+        "{%- if 'type' in item and item['type'] == 'image' -%}{%- set ns.images = ns.images + 1 -%}\n"
+        "{%- elif 'type' in item and item['type'] == 'text' and 'text' in item and item['text'] is string -%}"
+        "{%- set ns.text = ns.text + item['text'] -%}\n"
+        "{%- endif -%}\n"
+        "{%- endfor -%}\n"
+        "{%- set explicit = (ns.text.split('<image_soft_token>') | length) - 1 -%}\n"
+        "{%- set missing = ns.images - explicit -%}\n"
+        "{%- if missing > 0 -%}\n"
+        "{%- for _ in range(missing) -%}<image_soft_token>{%- if not loop.last -%}{{ sep }}{%- endif -%}{%- endfor -%}\n"
+        "{%- if ns.text and not ns.text.startswith(sep) -%}{{ sep }}{%- endif -%}\n"
+        "{%- endif -%}\n"
+        "{{ ns.text }}\n"
+        "{%- endif -%}\n"
+        "{%- endfor -%}\n"
+    )
+
+
 def write_deepseek_ocr_llm_metadata(
     out_pb: Path,
     *,
@@ -544,6 +585,7 @@ def write_deepseek_ocr_llm_metadata(
     bos_token_id: int = 0,
     eos_token_id: int = 1,
     min_runtime_version: str = "0.19.0",
+    image_separator: str = "\n",
 ) -> Path:
     """Writes stock LiteRT-LM `LlmMetadataProto` for the DeepSeek-OCR VLM family."""
     meta = llm_metadata_pb2.LlmMetadata()
@@ -561,16 +603,7 @@ def write_deepseek_ocr_llm_metadata(
     meta.max_num_tokens = int(max_num_tokens)
     meta.llm_model_type.fast_vlm.image_tensor_height = int(image_size)
     meta.llm_model_type.fast_vlm.image_tensor_width = int(image_size)
-    meta.jinja_prompt_template = (
-        "{%- for message in messages -%}\n"
-        "{%- if message['content'] is string -%}{{ message['content'] }}\n"
-        "{%- else -%}\n"
-        "{%- for item in message['content'] -%}\n"
-        "{%- if item['type'] == 'text' -%}{{ item['text'] }}{%- endif -%}\n"
-        "{%- endfor -%}\n"
-        "{%- endif -%}\n"
-        "{%- endfor -%}\n"
-    )
+    meta.jinja_prompt_template = build_deepseek_ocr_jinja_template(image_separator=image_separator)
     meta.supports_thinking = False
     meta.supports_function_calling = False
     meta.min_runtime_version = min_runtime_version
@@ -588,6 +621,7 @@ def write_unlimited_svg_llm_metadata(
     bos_token_id: int = 0,
     eos_token_id: int = 1,
     min_runtime_version: str = "0.19.0",
+    image_separator: str = " ",
 ) -> Path:
     """Writes stock LiteRT-LM `LlmMetadataProto` for Unlimited-SVG / DeepSeek-OCR."""
     return write_deepseek_ocr_llm_metadata(
@@ -597,4 +631,5 @@ def write_unlimited_svg_llm_metadata(
         bos_token_id=bos_token_id,
         eos_token_id=eos_token_id,
         min_runtime_version=min_runtime_version,
+        image_separator=image_separator,
     )

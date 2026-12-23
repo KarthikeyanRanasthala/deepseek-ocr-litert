@@ -298,6 +298,7 @@ final class BenchState: ObservableObject {
     func startRun(exitOnFinish: Bool = false) {
         guard !running else { return }
         running = true
+        UIApplication.shared.isIdleTimerDisabled = true
         let selectedBackend = backend.lowercased()
         let modelURL = docsDir().appendingPathComponent(modelFileName)
         let imageURL = docsDir().appendingPathComponent(imageFileName)
@@ -327,7 +328,10 @@ final class BenchState: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async {
             var exitCode: Int32 = 1
             defer {
-                DispatchQueue.main.async { self.running = false }
+                DispatchQueue.main.async {
+                    UIApplication.shared.isIdleTimerDisabled = false
+                    self.running = false
+                }
                 if exitOnFinish {
                     fflush(stdout)
                     fflush(stderr)
