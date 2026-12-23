@@ -25,7 +25,10 @@ When compiling and running a `.tflite` model containing a quantized `CUSTOM "moe
 ## Minimal Self-Contained Reproducer
 
 ```bash
-pip install ai-edge-litert==2.5.0 litert-torch==0.11.1 litert-quantizer==0.12.0
+# Reproduces on ai-edge-litert 2.4.1 with just the first command; for 2.5.0 add the second
+# (litert-torch==0.11.1 constrains ai-edge-litert<2.5.0).
+pip install litert-torch==0.11.1 litert-quantizer==0.12.0
+pip install --no-deps ai-edge-litert==2.5.0
 ```
 
 ```python
