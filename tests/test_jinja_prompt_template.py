@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import random
 import stat
 import struct
 import subprocess
@@ -38,6 +39,7 @@ def _build_synthetic_litertlm(
     *,
     standalone_build: str | None = None,
     template: str | None = None,
+    tok_bytes: bytes | None = None,
 ) -> Path:
     legacy_meta = llm_metadata_pb2.LlmMetadata()
     legacy_meta.start_token.token_ids.ids.append(0)
@@ -62,7 +64,10 @@ def _build_synthetic_litertlm(
     meta_pb.write_bytes(legacy_meta.SerializeToString())
 
     fake_tok = tmp_path / f"{name}.tokenizer.json"
-    fake_tok.write_text('{"version": "1.0"}', encoding="utf-8")
+    if tok_bytes is not None:
+        fake_tok.write_bytes(tok_bytes)
+    else:
+        fake_tok.write_text('{"version": "1.0"}', encoding="utf-8")
     fake_blob = tmp_path / f"{name}.payload.bin"
     fake_blob.write_bytes(b"PAYLOAD_SENTINEL_" * 4096)
 
@@ -661,3 +666,70 @@ class TestPatchLitertlmJinja:
                     image_separator=" ",
                     save_orig_header_path=tmp_path / "newmodel.litertlm",
                 )
+
+    def test_rejects_shifted_aligned_slot_nonzero_padding_later_misalignment_and_section_count_truncation(
+        self, tmp_path: Path
+    ) -> None:
+        # Build a fixture with an incompressible tokenizer (> 16 KiB after zlib) spanning [32768, 65536)
+        big = _build_synthetic_litertlm(
+            tmp_path,
+            name="big_tok.litertlm",
+            tok_bytes=random.Random(123).randbytes(24000),
+        )
+        big_bytes = big.read_bytes()
+        hdr_root = litertlm_peek.read_litertlm_header(str(big), io.StringIO())
+        assert hdr_root.SectionMetadata().Objects(1).BeginOffset() == 32768
+        assert hdr_root.SectionMetadata().Objects(1).EndOffset() > 49152
+        assert hdr_root.SectionMetadata().Objects(2).BeginOffset() == 65536
+
+        # 1. Aligned shift of tokenizer beginOffset (32768 -> 49152) must NOT zero [32768, 49152)
+        shifted = tmp_path / "shifted_aligned.litertlm"
+        raw_shift = bytearray(big_bytes)
+        idx32k = raw_shift.find(struct.pack("<Q", 32768), litertlm_core.HEADER_BEGIN_BYTE_OFFSET, 16384)
+        assert idx32k > 0
+        raw_shift[idx32k : idx32k + 8] = struct.pack("<Q", 49152)
+        shifted.write_bytes(raw_shift)
+        with pytest.raises(ValueError, match="block-rounded metadata end"):
+            patch_litertlm_jinja(shifted, shifted, image_separator=" ")
+        assert shifted.read_bytes() == bytes(raw_shift)
+
+        # 2. Non-zero byte in LlmMetadata padding [sec_llm_end, 32768) must be rejected
+        dirty_pad = tmp_path / "dirty_pad.litertlm"
+        raw_pad = bytearray(big_bytes)
+        raw_pad[32760] = 0xAB
+        dirty_pad.write_bytes(raw_pad)
+        with pytest.raises(ValueError, match="Non-zero bytes detected"):
+            patch_litertlm_jinja(dirty_pad, tmp_path / "out_pad.litertlm", image_separator=" ")
+
+        # 3. Misaligned later section (section 2 beginOffset 65536 -> 65537) must be rejected
+        later_mis = tmp_path / "later_misaligned.litertlm"
+        raw_later = bytearray(big_bytes)
+        idx64k = raw_later.find(struct.pack("<Q", 65536), litertlm_core.HEADER_BEGIN_BYTE_OFFSET, 16384)
+        assert idx64k > 0
+        raw_later[idx64k : idx64k + 8] = struct.pack("<Q", 65537)
+        later_mis.write_bytes(raw_later)
+        with pytest.raises(ValueError, match="misaligned section 2"):
+            patch_litertlm_jinja(later_mis, tmp_path / "out_later.litertlm", image_separator=" ")
+
+        # 4. Section vector length corrupted 3 -> 1 (dropping trailing sections) must be rejected
+        sec_trunc = tmp_path / "sec_count_1.litertlm"
+        raw_cnt = bytearray(big_bytes)
+        # Find the FlatBuffer vector length uint32 == 3 in header metadata
+        hdr_root = litertlm_peek.read_litertlm_header(str(big), io.StringIO())
+        assert hdr_root.SectionMetadata().ObjectsLength() == 3
+        vec_pos = litertlm_core.HEADER_BEGIN_BYTE_OFFSET + hdr_root.SectionMetadata()._tab.Vector(
+            hdr_root.SectionMetadata()._tab.Offset(4)
+        ) - 4
+        assert struct.unpack_from("<I", raw_cnt, vec_pos)[0] == 3
+        struct.pack_into("<I", raw_cnt, vec_pos, 1)
+        sec_trunc.write_bytes(raw_cnt)
+        with pytest.raises(ValueError, match="block-rounded metadata end"):
+            patch_litertlm_jinja(sec_trunc, sec_trunc, image_separator=" ")
+        assert sec_trunc.read_bytes() == bytes(raw_cnt)
+
+        # 5. Copying a 0600 source to a new --out path preserves 0600 (does not widen to 0644)
+        priv_src = _build_synthetic_litertlm(tmp_path, name="priv_copy_src.litertlm")
+        priv_src.chmod(0o600)
+        priv_dst = tmp_path / "priv_copy_dst.litertlm"
+        patch_litertlm_jinja(priv_src, priv_dst, image_separator=" ")
+        assert stat.S_IMODE(priv_dst.stat().st_mode) == 0o600

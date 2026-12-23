@@ -72,15 +72,22 @@ def _sha256_range(path: Path, start: int = 0, end: int | None = None) -> str:
     return h.hexdigest()
 
 
-def _clone_or_copy(src: Path, dst: Path) -> None:
+def _resolve_kvp_dtype(value_type: Any, src_path: Path) -> litertlm_builder.DType:
+    dtype = _KVP_DTYPE_MAP.get(str(value_type))
+    if dtype is None:
+        raise ValueError(f"Unsupported KVP value_type {value_type!r} in {src_path}")
+    return dtype
+
+
+def _clone_or_copy(src: Path, dst: Path, mode: int = 0o644) -> None:
     """Clones `src` -> `dst` using macOS APFS CoW when available, else streaming copy."""
     if sys.platform == "darwin":
         res = subprocess.run(["cp", "-c", str(src), str(dst)], capture_output=True)
         if res.returncode == 0:
-            dst.chmod(0o644)
+            dst.chmod(mode)
             return
     shutil.copyfile(src, dst)
-    dst.chmod(0o644)
+    dst.chmod(mode)
 
 
 def _paths_alias(a: Path, b: Path) -> bool:
@@ -249,59 +256,54 @@ def patch_litertlm_jinja(
         if secs is None or num_secs < 1:
             raise ValueError(f"No sections in {src_path}")
 
-        # Validate ALL sections' bounds, strict monotonic non-overlapping order, and alignment
+        # Validate ALL sections' bounds, strict monotonic non-overlapping order, and block alignment
         llm_idx: int | None = None
         prev_end = litertlm_core.BLOCK_SIZE
-        for i in range(num_secs):
-            so = secs.Objects(i)
-            if so is None:
-                raise ValueError(f"Missing section descriptor at index {i} in {src_path}")
-            b_off = int(so.BeginOffset())
-            e_off = int(so.EndOffset())
-            if b_off < litertlm_core.BLOCK_SIZE or b_off >= e_off or e_off > orig_size:
-                raise ValueError(
-                    f"Invalid section {i} bounds [{b_off}, {e_off}) for file size {orig_size} in {src_path}"
-                )
-            if b_off < prev_end:
-                raise ValueError(
-                    f"Overlapping or out-of-order section {i} beginOffset={b_off} < previous end={prev_end} in {src_path}"
-                )
-            prev_end = e_off
-            if so.DataType() == schema.AnySectionDataType.LlmMetadataProto:
-                if llm_idx is not None:
-                    raise ValueError(f"Multiple LlmMetadataProto sections in {src_path}")
-                llm_idx = i
+        section_bounds: list[tuple[int, int, int]] = []
+        try:
+            for i in range(num_secs):
+                so = secs.Objects(i)
+                if so is None:
+                    raise ValueError(f"Missing section descriptor at index {i} in {src_path}")
+                b_off = int(so.BeginOffset())
+                e_off = int(so.EndOffset())
+                dt = int(so.DataType())
+                if b_off % litertlm_core.BLOCK_SIZE != 0:
+                    raise ValueError(
+                        f"Invalid or misaligned section {i} beginOffset={b_off} "
+                        f"(expected multiple of {litertlm_core.BLOCK_SIZE}) in {src_path}"
+                    )
+                if b_off < litertlm_core.BLOCK_SIZE or b_off >= e_off or e_off > orig_size:
+                    raise ValueError(
+                        f"Invalid section {i} bounds [{b_off}, {e_off}) for file size {orig_size} in {src_path}"
+                    )
+                if b_off < prev_end:
+                    raise ValueError(
+                        f"Overlapping or out-of-order section {i} beginOffset={b_off} < previous end={prev_end} in {src_path}"
+                    )
+                prev_end = e_off
+                section_bounds.append((dt, b_off, e_off))
+                if dt == schema.AnySectionDataType.LlmMetadataProto:
+                    if llm_idx is not None:
+                        raise ValueError(f"Multiple LlmMetadataProto sections in {src_path}")
+                    llm_idx = i
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError(f"Corrupt FlatBuffer section table in {src_path}: {exc}") from exc
 
         if llm_idx is None:
             raise ValueError(f"No LlmMetadataProto section in {src_path}")
 
-        first_sec_begin = int(secs.Objects(0).BeginOffset())
-        if first_sec_begin % litertlm_core.BLOCK_SIZE != 0:
-            raise ValueError(
-                f"Invalid or misaligned first section beginOffset={first_sec_begin} "
-                f"(expected multiple of {litertlm_core.BLOCK_SIZE}) in {src_path}"
-            )
+        first_sec_begin = section_bounds[0][1]
         if hdr_end > first_sec_begin:
             raise ValueError(
                 f"Header end ({hdr_end}) exceeds first section begin ({first_sec_begin}) in {src_path}"
             )
 
-        sec_llm = secs.Objects(llm_idx)
-        sec_llm_begin = int(sec_llm.BeginOffset())
-        sec_llm_end = int(sec_llm.EndOffset())
-        if sec_llm_begin % litertlm_core.BLOCK_SIZE != 0:
-            raise ValueError(
-                f"Invalid or misaligned LlmMetadata beginOffset={sec_llm_begin} "
-                f"(expected multiple of {litertlm_core.BLOCK_SIZE}) in {src_path}"
-            )
-
+        _, sec_llm_begin, sec_llm_end = section_bounds[llm_idx]
         if llm_idx + 1 < num_secs:
-            slot_end = int(secs.Objects(llm_idx + 1).BeginOffset())
-            if slot_end % litertlm_core.BLOCK_SIZE != 0:
-                raise ValueError(
-                    f"Invalid or misaligned next-section beginOffset={slot_end} after LlmMetadata "
-                    f"(expected multiple of {litertlm_core.BLOCK_SIZE}) in {src_path}"
-                )
+            slot_end = section_bounds[llm_idx + 1][1]
         else:
             slot_end = orig_size
 
@@ -311,6 +313,15 @@ def patch_litertlm_jinja(
                 f"slot_end={slot_end}, file_size={orig_size} in {src_path}"
             )
 
+        aligned_meta_end = (
+            (sec_llm_end + litertlm_core.BLOCK_SIZE - 1) // litertlm_core.BLOCK_SIZE
+        ) * litertlm_core.BLOCK_SIZE
+        if slot_end != aligned_meta_end:
+            raise ValueError(
+                f"LlmMetadata slot_end={slot_end} does not match block-rounded metadata end "
+                f"{aligned_meta_end} (sec_llm_end={sec_llm_end}); refusing to risk zeroing payload bytes in {src_path}"
+            )
+
         try:
             orig_sec_snapshot = _section_descriptor_snapshot(root)
         except Exception as exc:
@@ -318,6 +329,12 @@ def patch_litertlm_jinja(
 
         f.seek(sec_llm_begin)
         old_pb_bytes = f.read(sec_llm_end - sec_llm_begin)
+        orig_slot_padding = f.read(slot_end - sec_llm_end)
+        if len(orig_slot_padding) != (slot_end - sec_llm_end) or any(orig_slot_padding):
+            raise ValueError(
+                f"Non-zero bytes detected in LlmMetadata padding [{sec_llm_end}, {slot_end}); "
+                f"refusing to zero potentially live payload bytes in {src_path}"
+            )
         orig_header_and_meta = None
         if save_orig_header_path is not None:
             if llm_idx != 0:
@@ -326,12 +343,12 @@ def patch_litertlm_jinja(
             orig_header_and_meta = f.read(slot_end)
 
     # Extract system_metadata and check optional family consistency
-    sm = root.SystemMetadata()
     sys_meta_objs: list[litertlm_builder.Metadata] = []
     old_uuid: str | None = None
     standalone_build: str | None = None
-    if sm is not None:
-        try:
+    try:
+        sm = root.SystemMetadata()
+        if sm is not None:
             for i in range(sm.EntriesLength()):
                 d = litertlm_peek.kvp_to_dict(sm.Entries(i))
                 if d["key"] == "uuid":
@@ -339,10 +356,14 @@ def patch_litertlm_jinja(
                 elif d["key"] == "StandaloneBuild":
                     standalone_build = str(d["value"])
                 sys_meta_objs.append(
-                    litertlm_builder.Metadata(d["key"], d["value"], _KVP_DTYPE_MAP[d["value_type"]])
+                    litertlm_builder.Metadata(
+                        d["key"], d["value"], _resolve_kvp_dtype(d["value_type"], src_path)
+                    )
                 )
-        except Exception as exc:
-            raise ValueError(f"Corrupt system_metadata KVP in {src_path}: {exc}") from exc
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"Corrupt system_metadata KVP in {src_path}: {exc}") from exc
 
     if family is not None and not force_family:
         detected = _detect_family_from_standalone_build(standalone_build)
@@ -362,12 +383,17 @@ def patch_litertlm_jinja(
     if old_meta.jinja_prompt_template == target_template and (
         new_uuid is None or new_uuid == old_uuid
     ):
+        if save_orig_header_path is not None:
+            print(
+                f"warning: source is already patched; skipping --save-orig-header ({save_orig_header_path})",
+                file=sys.stderr,
+            )
         orig_tail_sha = _sha256_range(src_path, slot_end) if verify_tail else None
         if not in_place:
             dst_path.parent.mkdir(parents=True, exist_ok=True)
             tmp_dst = dst_path.with_name(f".{dst_path.name}.patch.{os.getpid()}.tmp")
             try:
-                _clone_or_copy(src_path, tmp_dst)
+                _clone_or_copy(src_path, tmp_dst, mode=(orig_mode & 0o777) | 0o200)
                 if readonly_output:
                     tmp_dst.chmod(0o444)
                 os.replace(tmp_dst, dst_path)
@@ -391,6 +417,7 @@ def patch_litertlm_jinja(
             "untouched_tail_sha256": orig_tail_sha,
             "image_separator": image_separator,
             "already_patched": True,
+            "orig_header_backup_written": False,
         }
 
     new_meta = llm_metadata_pb2.LlmMetadata()
@@ -438,32 +465,41 @@ def patch_litertlm_jinja(
 
     # Rebuild section_metadata preserving every other section verbatim
     sec_objs: list[schema.SectionObjectT] = []
-    for i in range(num_secs):
-        so = secs.Objects(i)
-        items = [
-            litertlm_builder.Metadata(d["key"], d["value"], _KVP_DTYPE_MAP[d["value_type"]])
-            for d in (litertlm_peek.kvp_to_dict(so.Items(j)) for j in range(so.ItemsLength()))
-        ]
-        b_off, e_off, dt = so.BeginOffset(), so.EndOffset(), so.DataType()
-        if i == llm_idx:
-            e_off = new_llm_end
-            updated_sha = False
-            for m in items:
-                if m.key == "sha256":
-                    m.value = new_pb_sha256
-                    updated_sha = True
-            if not updated_sha:
-                items.append(
-                    litertlm_builder.Metadata("sha256", new_pb_sha256, litertlm_builder.DType.STRING)
+    try:
+        for i in range(num_secs):
+            so = secs.Objects(i)
+            items = [
+                litertlm_builder.Metadata(
+                    d["key"], d["value"], _resolve_kvp_dtype(d["value_type"], src_path)
                 )
-        sec_objs.append(
-            schema.SectionObjectT(
-                items=[m.to_key_value_pair() for m in items],
-                dataType=dt,
-                beginOffset=b_off,
-                endOffset=e_off,
+                for d in (litertlm_peek.kvp_to_dict(so.Items(j)) for j in range(so.ItemsLength()))
+            ]
+            b_off, e_off, dt = so.BeginOffset(), so.EndOffset(), so.DataType()
+            if i == llm_idx:
+                e_off = new_llm_end
+                updated_sha = False
+                for m in items:
+                    if m.key == "sha256":
+                        m.value = new_pb_sha256
+                        updated_sha = True
+                if not updated_sha:
+                    items.append(
+                        litertlm_builder.Metadata(
+                            "sha256", new_pb_sha256, litertlm_builder.DType.STRING
+                        )
+                    )
+            sec_objs.append(
+                schema.SectionObjectT(
+                    items=[m.to_key_value_pair() for m in items],
+                    dataType=dt,
+                    beginOffset=b_off,
+                    endOffset=e_off,
+                )
             )
-        )
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"Corrupt section KVP metadata in {src_path}: {exc}") from exc
 
     meta_t = schema.LiteRTLMMetaDataT(
         systemMetadata=schema.SystemMetadataT(entries=[m.to_key_value_pair() for m in sys_meta_objs]),
@@ -497,8 +533,9 @@ def patch_litertlm_jinja(
 
     dst_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_dst = dst_path.with_name(f".{dst_path.name}.patch.{os.getpid()}.tmp")
+    backup_written = orig_header_and_meta is not None and save_orig_header_path is not None
     try:
-        _clone_or_copy(src_path, tmp_dst)
+        _clone_or_copy(src_path, tmp_dst, mode=(orig_mode & 0o777) | 0o200)
         with tmp_dst.open("r+b") as f:
             # 1. Rewrite header region [0, first_sec_begin)
             f.seek(0)
@@ -579,6 +616,7 @@ def patch_litertlm_jinja(
         "untouched_tail_sha256": orig_tail_sha,
         "image_separator": image_separator,
         "already_patched": False,
+        "orig_header_backup_written": backup_written,
     }
 
 
