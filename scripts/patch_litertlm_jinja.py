@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 import flatbuffers
+from google.protobuf.message import DecodeError as ProtobufDecodeError
 from litert_lm_builder import litertlm_builder, litertlm_core, litertlm_peek
 from litert_lm_builder import litertlm_header_schema_py_generated as schema
 from litert_lm_builder.runtime.proto import llm_metadata_pb2
@@ -83,9 +84,14 @@ def _clone_or_copy(src: Path, dst: Path) -> None:
 
 
 def _paths_alias(a: Path, b: Path) -> bool:
-    """Returns True if `a` and `b` refer to the same file path or inode (including symlinks/hard links)."""
-    if a.resolve() == b.resolve():
+    """Returns True if `a` and `b` refer to the same path or inode (including case-insensitive FS)."""
+    ra = a.resolve()
+    rb = b.resolve()
+    if ra == rb:
         return True
+    if sys.platform in ("darwin", "win32"):
+        if os.path.normcase(str(ra)).lower() == os.path.normcase(str(rb)).lower():
+            return True
     try:
         if a.exists() and b.exists() and os.path.samefile(a, b):
             return True
@@ -120,6 +126,34 @@ def _detect_family_from_standalone_build(standalone_build: str | None) -> str | 
     return None
 
 
+def _write_backup_atomic(path: Path, data: bytes, *, overwrite: bool) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if overwrite:
+        tmp = path.with_name(f".{path.name}.bak.{os.getpid()}.tmp")
+        try:
+            tmp.write_bytes(data)
+            os.replace(tmp, path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        return
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    try:
+        fd = os.open(str(path), flags, 0o644)
+    except FileExistsError as exc:
+        raise FileExistsError(
+            f"Header backup already exists (refusing to overwrite without --overwrite-orig-header): {path}"
+        ) from exc
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
 def patch_litertlm_jinja(
     src_path: Path,
     dst_path: Path,
@@ -139,6 +173,8 @@ def patch_litertlm_jinja(
 
     Guarantees:
     - Exact total file size is preserved.
+    - All section bounds, monotonic non-overlapping layout, and alignment are validated
+      before writing so malformed containers cannot silently zero payload bytes.
     - Every field of `LlmMetadata` other than `jinja_prompt_template` is preserved.
     - Every non-`LlmMetadataProto` section descriptor (type, offsets, KVPs) and every
       payload byte after `LlmMetadataProto` (`[slot_end:]`, typically `[32768:]`) is
@@ -158,7 +194,7 @@ def patch_litertlm_jinja(
         raise ValueError("Cannot specify both new_uuid and preserve_uuid=True")
     if new_uuid is not None:
         try:
-            uuid.UUID(new_uuid)
+            new_uuid = str(uuid.UUID(new_uuid))
         except ValueError as exc:
             raise ValueError(f"Invalid UUID syntax for new_uuid: {new_uuid!r}") from exc
 
@@ -203,17 +239,44 @@ def patch_litertlm_jinja(
         f.seek(litertlm_core.HEADER_BEGIN_BYTE_OFFSET)
         hdr_bytes = f.read(hdr_end - litertlm_core.HEADER_BEGIN_BYTE_OFFSET)
 
-        root = schema.LiteRTLMMetaData.GetRootAs(hdr_bytes, 0)
-        secs = root.SectionMetadata()
-        if secs is None or secs.ObjectsLength() < 1:
+        try:
+            root = schema.LiteRTLMMetaData.GetRootAs(hdr_bytes, 0)
+            secs = root.SectionMetadata()
+            num_secs = secs.ObjectsLength() if secs is not None else 0
+        except Exception as exc:
+            raise ValueError(f"Corrupt FlatBuffer header in {src_path}: {exc}") from exc
+
+        if secs is None or num_secs < 1:
             raise ValueError(f"No sections in {src_path}")
 
-        first_sec_begin = secs.Objects(0).BeginOffset()
-        if (
-            first_sec_begin < litertlm_core.BLOCK_SIZE
-            or first_sec_begin % litertlm_core.BLOCK_SIZE != 0
-            or first_sec_begin > orig_size
-        ):
+        # Validate ALL sections' bounds, strict monotonic non-overlapping order, and alignment
+        llm_idx: int | None = None
+        prev_end = litertlm_core.BLOCK_SIZE
+        for i in range(num_secs):
+            so = secs.Objects(i)
+            if so is None:
+                raise ValueError(f"Missing section descriptor at index {i} in {src_path}")
+            b_off = int(so.BeginOffset())
+            e_off = int(so.EndOffset())
+            if b_off < litertlm_core.BLOCK_SIZE or b_off >= e_off or e_off > orig_size:
+                raise ValueError(
+                    f"Invalid section {i} bounds [{b_off}, {e_off}) for file size {orig_size} in {src_path}"
+                )
+            if b_off < prev_end:
+                raise ValueError(
+                    f"Overlapping or out-of-order section {i} beginOffset={b_off} < previous end={prev_end} in {src_path}"
+                )
+            prev_end = e_off
+            if so.DataType() == schema.AnySectionDataType.LlmMetadataProto:
+                if llm_idx is not None:
+                    raise ValueError(f"Multiple LlmMetadataProto sections in {src_path}")
+                llm_idx = i
+
+        if llm_idx is None:
+            raise ValueError(f"No LlmMetadataProto section in {src_path}")
+
+        first_sec_begin = int(secs.Objects(0).BeginOffset())
+        if first_sec_begin % litertlm_core.BLOCK_SIZE != 0:
             raise ValueError(
                 f"Invalid or misaligned first section beginOffset={first_sec_begin} "
                 f"(expected multiple of {litertlm_core.BLOCK_SIZE}) in {src_path}"
@@ -223,39 +286,35 @@ def patch_litertlm_jinja(
                 f"Header end ({hdr_end}) exceeds first section begin ({first_sec_begin}) in {src_path}"
             )
 
-        llm_idx: int | None = None
-        for i in range(secs.ObjectsLength()):
-            so = secs.Objects(i)
-            if so is not None and so.DataType() == schema.AnySectionDataType.LlmMetadataProto:
-                if llm_idx is not None:
-                    raise ValueError(f"Multiple LlmMetadataProto sections in {src_path}")
-                llm_idx = i
-        if llm_idx is None:
-            raise ValueError(f"No LlmMetadataProto section in {src_path}")
-
         sec_llm = secs.Objects(llm_idx)
-        sec_llm_begin = sec_llm.BeginOffset()
-        sec_llm_end = sec_llm.EndOffset()
-        if llm_idx + 1 < secs.ObjectsLength():
-            slot_end = secs.Objects(llm_idx + 1).BeginOffset()
-        else:
-            slot_end = orig_size
-
-        if (
-            sec_llm_begin < litertlm_core.BLOCK_SIZE
-            or sec_llm_begin % litertlm_core.BLOCK_SIZE != 0
-        ):
+        sec_llm_begin = int(sec_llm.BeginOffset())
+        sec_llm_end = int(sec_llm.EndOffset())
+        if sec_llm_begin % litertlm_core.BLOCK_SIZE != 0:
             raise ValueError(
                 f"Invalid or misaligned LlmMetadata beginOffset={sec_llm_begin} "
                 f"(expected multiple of {litertlm_core.BLOCK_SIZE}) in {src_path}"
             )
+
+        if llm_idx + 1 < num_secs:
+            slot_end = int(secs.Objects(llm_idx + 1).BeginOffset())
+            if slot_end % litertlm_core.BLOCK_SIZE != 0:
+                raise ValueError(
+                    f"Invalid or misaligned next-section beginOffset={slot_end} after LlmMetadata "
+                    f"(expected multiple of {litertlm_core.BLOCK_SIZE}) in {src_path}"
+                )
+        else:
+            slot_end = orig_size
+
         if not (sec_llm_begin < sec_llm_end <= slot_end <= orig_size):
             raise ValueError(
                 f"Invalid LlmMetadata section bounds begin={sec_llm_begin}, end={sec_llm_end}, "
                 f"slot_end={slot_end}, file_size={orig_size} in {src_path}"
             )
 
-        orig_sec_snapshot = _section_descriptor_snapshot(root)
+        try:
+            orig_sec_snapshot = _section_descriptor_snapshot(root)
+        except Exception as exc:
+            raise ValueError(f"Corrupt section KVP metadata in {src_path}: {exc}") from exc
 
         f.seek(sec_llm_begin)
         old_pb_bytes = f.read(sec_llm_end - sec_llm_begin)
@@ -272,15 +331,18 @@ def patch_litertlm_jinja(
     old_uuid: str | None = None
     standalone_build: str | None = None
     if sm is not None:
-        for i in range(sm.EntriesLength()):
-            d = litertlm_peek.kvp_to_dict(sm.Entries(i))
-            if d["key"] == "uuid":
-                old_uuid = str(d["value"])
-            elif d["key"] == "StandaloneBuild":
-                standalone_build = str(d["value"])
-            sys_meta_objs.append(
-                litertlm_builder.Metadata(d["key"], d["value"], _KVP_DTYPE_MAP[d["value_type"]])
-            )
+        try:
+            for i in range(sm.EntriesLength()):
+                d = litertlm_peek.kvp_to_dict(sm.Entries(i))
+                if d["key"] == "uuid":
+                    old_uuid = str(d["value"])
+                elif d["key"] == "StandaloneBuild":
+                    standalone_build = str(d["value"])
+                sys_meta_objs.append(
+                    litertlm_builder.Metadata(d["key"], d["value"], _KVP_DTYPE_MAP[d["value_type"]])
+                )
+        except Exception as exc:
+            raise ValueError(f"Corrupt system_metadata KVP in {src_path}: {exc}") from exc
 
     if family is not None and not force_family:
         detected = _detect_family_from_standalone_build(standalone_build)
@@ -291,7 +353,10 @@ def patch_litertlm_jinja(
             )
 
     old_meta = llm_metadata_pb2.LlmMetadata()
-    old_meta.ParseFromString(old_pb_bytes)
+    try:
+        old_meta.ParseFromString(old_pb_bytes)
+    except ProtobufDecodeError as exc:
+        raise ValueError(f"Corrupt LlmMetadataProto protobuf in {src_path}: {exc}") from exc
 
     # True idempotency: if already patched to target_template and UUID needs no change, avoid mutation/UUID churn
     if old_meta.jinja_prompt_template == target_template and (
@@ -373,7 +438,7 @@ def patch_litertlm_jinja(
 
     # Rebuild section_metadata preserving every other section verbatim
     sec_objs: list[schema.SectionObjectT] = []
-    for i in range(secs.ObjectsLength()):
+    for i in range(num_secs):
         so = secs.Objects(i)
         items = [
             litertlm_builder.Metadata(d["key"], d["value"], _KVP_DTYPE_MAP[d["value_type"]])
@@ -414,16 +479,21 @@ def patch_litertlm_jinja(
             f"Rebuilt header ({new_hdr_end} B) exceeds first section begin offset ({first_sec_begin} B)"
         )
 
-    if orig_header_and_meta is not None and save_orig_header_path is not None:
-        if save_orig_header_path.exists() and not overwrite_orig_header:
-            raise FileExistsError(
-                f"Header backup already exists (refusing to overwrite without --overwrite-orig-header): "
-                f"{save_orig_header_path}"
-            )
-        save_orig_header_path.parent.mkdir(parents=True, exist_ok=True)
-        save_orig_header_path.write_bytes(orig_header_and_meta)
-
     orig_tail_sha = _sha256_range(src_path, slot_end) if verify_tail else None
+
+    if orig_header_and_meta is not None and save_orig_header_path is not None:
+        _write_backup_atomic(
+            save_orig_header_path,
+            orig_header_and_meta,
+            overwrite=overwrite_orig_header,
+        )
+        # Re-check alias against dst_path after backup exists on disk (catches case-insensitive FS)
+        if dst_path.exists() and os.path.samefile(save_orig_header_path, dst_path):
+            if not overwrite_orig_header:
+                save_orig_header_path.unlink(missing_ok=True)
+            raise ValueError(
+                f"save_orig_header_path aliases destination on this filesystem: {save_orig_header_path}"
+            )
 
     dst_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_dst = dst_path.with_name(f".{dst_path.name}.patch.{os.getpid()}.tmp")
@@ -485,8 +555,8 @@ def patch_litertlm_jinja(
 
         if readonly_output:
             tmp_dst.chmod(0o444)
-        elif in_place and not (orig_mode & 0o222):
-            # Preserve read-only permissions when patching a read-only file in place
+        elif in_place:
+            # Preserve exact source file permissions when patching in place (e.g., 0600 or 0444)
             tmp_dst.chmod(orig_mode)
 
         os.replace(tmp_dst, dst_path)
@@ -565,7 +635,7 @@ def main() -> int:
             verify_tail=True,
             readonly_output=args.readonly,
         )
-    except (FileNotFoundError, FileExistsError, ValueError, struct.error) as exc:
+    except (FileNotFoundError, FileExistsError, PermissionError, OSError, ValueError, struct.error) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

@@ -355,7 +355,7 @@ class TestJinjaPromptTemplate:
         assert m_svg.max_num_tokens == 8192
         assert m_svg.llm_model_type.fast_vlm.image_tensor_width == 2048
 
-    def test_live_litert_lm_minja_matches_jinja2(self) -> None:
+    def test_live_litert_lm_minja_matches_jinja2(self, tmp_path: Path) -> None:
         """Exercises C++ MiniJinja via litert_lm Conversation.render_message_to_string when artifact exists."""
         model = Path(__file__).resolve().parents[1] / "artifacts" / "deepseek-ocr-2-mobile-4k-int4_b32.litertlm"
         if not model.is_file():
@@ -375,7 +375,9 @@ class TestJinjaPromptTemplate:
             {"role": "user", "content": [{"type": "image"}, {"type": "image"}, {"type": "text", "text": "Compare"}]},
             {"role": "user", "content": [{"type": "text"}, {"type": "audio"}, {"type": "image"}, {"type": "text", "text": "OK"}]},
         ]
-        with lm.Engine(str(model), backend=lm.Backend.CPU(), max_num_tokens=4096) as eng:
+        cache_dir = tmp_path / "litert_cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        with lm.Engine(str(model), backend=lm.Backend.CPU(), max_num_tokens=4096, cache_dir=str(cache_dir)) as eng:
             for sep in ("\n", " "):
                 tmpl = build_deepseek_ocr_jinja_template(sep)
                 with eng.create_conversation(chat_template=tmpl) as conv:
@@ -586,3 +588,76 @@ class TestPatchLitertlmJinja:
         assert p_err.returncode == 2
         assert "Traceback" not in p_err.stderr
         assert "error:" in p_err.stderr
+
+        # Corrupt LlmMetadataProto returns exit code 2 with no traceback
+        corrupt_pb = tmp_path / "corrupt_pb.litertlm"
+        raw_pb = bytearray(src.read_bytes())
+        raw_pb[16384:16400] = b"\xff" * 16
+        corrupt_pb.write_bytes(raw_pb)
+        p_corrupt = subprocess.run(
+            [
+                sys.executable,
+                str(script),
+                "--src",
+                str(corrupt_pb),
+                "--dst",
+                str(tmp_path / "corrupt_out.litertlm"),
+                "--family",
+                "unlimited-svg",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert p_corrupt.returncode == 2
+        assert "Traceback" not in p_corrupt.stderr
+        assert "error:" in p_corrupt.stderr
+
+    def test_rejects_malformed_section_offsets_truncated_payload_and_case_alias(self, tmp_path: Path) -> None:
+        src = _build_synthetic_litertlm(tmp_path, name="base.litertlm")
+        orig_bytes = src.read_bytes()
+
+        # 1. Misaligned next section beginOffset (32768 -> 32769) must fail before writing
+        unaligned_next = tmp_path / "unaligned_next.litertlm"
+        raw = bytearray(orig_bytes)
+        idx32k = raw.find(struct.pack("<Q", 32768), litertlm_core.HEADER_BEGIN_BYTE_OFFSET, 16384)
+        assert idx32k > 0
+        raw[idx32k : idx32k + 8] = struct.pack("<Q", 32769)
+        unaligned_next.write_bytes(raw)
+        with pytest.raises(ValueError, match="misaligned|Invalid section"):
+            patch_litertlm_jinja(unaligned_next, tmp_path / "out_unaligned.litertlm", image_separator=" ")
+
+        # 2. Out-of-order / overlapping section 1 beginOffset (32768 -> 65536 > sec1 end) must fail before writing
+        out_of_order = tmp_path / "out_of_order.litertlm"
+        raw2 = bytearray(orig_bytes)
+        raw2[idx32k : idx32k + 8] = struct.pack("<Q", 65536)
+        out_of_order.write_bytes(raw2)
+        with pytest.raises(ValueError, match="Invalid section|Overlapping|out-of-order"):
+            patch_litertlm_jinja(out_of_order, tmp_path / "out_ooo.litertlm", image_separator=" ")
+
+        # 3. Truncated payload file (section end > file size) must be rejected
+        trunc = tmp_path / "truncated.litertlm"
+        trunc.write_bytes(orig_bytes[:-1024])
+        with pytest.raises(ValueError, match="Invalid section"):
+            patch_litertlm_jinja(trunc, tmp_path / "out_trunc.litertlm", image_separator=" ")
+
+        # 4. In-place patch preserves exact 0600 mode and canonicalizes non-canonical UUID input
+        priv = _build_synthetic_litertlm(tmp_path, name="priv.litertlm")
+        priv.chmod(0o600)
+        res_priv = patch_litertlm_jinja(
+            priv,
+            priv,
+            image_separator=" ",
+            new_uuid="{B2A82C12-FFA2-52D5-9005-7BE0E20FCAC8}",
+        )
+        assert stat.S_IMODE(priv.stat().st_mode) == 0o600
+        assert res_priv["new_uuid"] == "b2a82c12-ffa2-52d5-9005-7be0e20fcac8"
+
+        # 5. Case-insensitive nonexistent backup alias on macOS/Windows must be rejected
+        if sys.platform in ("darwin", "win32"):
+            with pytest.raises(ValueError, match="aliases destination"):
+                patch_litertlm_jinja(
+                    src,
+                    tmp_path / "NewModel.litertlm",
+                    image_separator=" ",
+                    save_orig_header_path=tmp_path / "newmodel.litertlm",
+                )

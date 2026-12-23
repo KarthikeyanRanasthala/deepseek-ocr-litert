@@ -138,7 +138,7 @@ uv run python scripts/build_unlimited_svg.py \
 ```sh
 uv run pytest -ra
 ```
-*(114 tests collected: clean-clone unit, parity, preset/buffer-audit, upstream-patch, SVG validation, letterbox visual-eval, Jinja/patcher, and DeepEncoderV2 adaptive-RMSNorm / normalizer / prompt tests run immediately with zero downloaded weights; artifact-gated release checks in `test_presets_and_buffers.py`, `test_vision_encoder.py`, `test_deepencoder_v2.py`, `test_jinja_prompt_template.py`, `test_repair_rope_gpu.py`, `test_moe_spike.py`, and `test_release_reliability.py` automatically skip when local `.litertlm` / checkpoint files are absent and execute once built.)*
+*(115 tests collected: clean-clone unit, parity, preset/buffer-audit, upstream-patch, SVG validation, letterbox visual-eval, Jinja/patcher, and DeepEncoderV2 adaptive-RMSNorm / normalizer / prompt tests run immediately with zero downloaded weights; artifact-gated release checks in `test_presets_and_buffers.py`, `test_vision_encoder.py`, `test_deepencoder_v2.py`, `test_jinja_prompt_template.py`, `test_repair_rope_gpu.py`, `test_moe_spike.py`, and `test_release_reliability.py` automatically skip when local `.litertlm` / checkpoint files are absent and execute once built.)*
 
 ---
 

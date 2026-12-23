@@ -145,7 +145,7 @@ Import `unlimited-svg-m7-mobile-4k-int4_b32.litertlm` (`v0.1.1`) into **Google A
 - **Default max tokens:** **`4096`** *(mandatory: drag the slider to `4096` during import; Gallery's default `1024` fails with `1060 >= 1024` because the `2048×2048` image + `SVG:` prompt takes `1,060` input tokens, and `Max tokens` is read-only after import)*
 - **Default temperature:** `0.00`
 - **Prompt (Ask Image):** Attach an image (pre-padded `2048×2048` for best accuracy) and send `SVG:` *(no need to type `<image_soft_token>`; the `v0.1.1` Jinja template inserts `<image_soft_token> ` automatically)*. Because Gallery's chat bubble renders responses as Markdown/HTML, raw `<svg>...</svg>` XML appears visually blank once finished — tap the **Copy** icon below the response to retrieve the valid SVG XML (verified live on OnePlus Pad Lite CPU at `Temp = 0.00`: `521`-byte valid `<svg>` in `6.3 min`, `0` crashes).
-- **macOS Google AI Edge Gallery `0.3.0` (`2026-09-18`):** Unsupported/unverified for these custom MoE `.litertlm` bundles; use `litert-lm` (`0.20.1`/`0.21.0`) or Chrome WebGPU on macOS.
+- **macOS Google AI Edge Gallery `0.3.0` (`2026-09-18`):** Unsupported/unverified for these custom MoE `.litertlm` bundles; use `litert-lm==0.21.0` or Chrome WebGPU on macOS.
 
 ---
 

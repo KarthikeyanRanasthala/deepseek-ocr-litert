@@ -142,7 +142,7 @@ Import `deepseek-ocr-2-mobile-4k-int4_b32.litertlm` (`v0.2.1`) into **Google AI 
 - **Default max tokens:** `4096` *(drag the slider to `4096` during import; `Max tokens` is read-only after import)*
 - **Default temperature:** `0.00`
 - **Prompt (Ask Image):** Attach a document image (pre-padded `1024×1024` for best accuracy) and send `<|grounding|>Convert the document to markdown.` or `Free OCR.` *(no need to type `<image_soft_token>`; the `v0.2.1` Jinja template inserts `<image_soft_token>\n` automatically; verified live on OnePlus Pad Lite CPU at `Temp = 0.00` in `2.8 min` on `samples/ocr_invoice_1024.png` with `0` crashes)*. Note that Gallery's Markdown bubble flattens inline HTML `<table>` markup into run-on text visually — tap **Copy** beneath the response to retrieve the intact raw Markdown + `<table><tr><td>...</td></tr></table>` HTML verbatim.
-- **macOS Google AI Edge Gallery `0.3.0` (`2026-09-18`):** Unsupported/unverified for these custom MoE `.litertlm` bundles; use `litert-lm` (`0.20.1`/`0.21.0`) or Chrome WebGPU on macOS.
+- **macOS Google AI Edge Gallery `0.3.0` (`2026-09-18`):** Unsupported/unverified for these custom MoE `.litertlm` bundles; use `litert-lm==0.21.0` or Chrome WebGPU on macOS.
 
 ---
 
