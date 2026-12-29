@@ -46,6 +46,12 @@ interface ModelRequest {
   maxNumTokens: number;
 }
 
+interface DecodedImage {
+  blob: Blob;
+  width: number;
+  height: number;
+}
+
 // Lets the Playwright smoke test push hostile output through the real views.
 (globalThis as Record<string, unknown>).__deepseekOcr2ShowOutput = showOutput;
 
@@ -101,6 +107,8 @@ const nav = navigator as WebGpuNavigator;
 const presetRadios = new Map<string, HTMLInputElement>();
 const cachedBadges = new Map<string, HTMLElement>();
 const exampleButtons = new Map<string, HTMLButtonElement>();
+const examplePromises = new Map<string, Promise<DecodedImage>>();
+const readyExamples = new Map<string, DecodedImage>();
 
 let appState: AppState = 'idle';
 let engine: Engine | null = null;
@@ -111,6 +119,7 @@ let activeConversation: Conversation | null = null;
 let wasCancelled = false;
 let selectedPresetId = MODEL_PRESETS[0].id;
 let selectedImage: { blob: Blob; name: string } | null = null;
+let imageLoading = false;
 let imageSelectionId = 0;
 let cachedModelCount = 0;
 let clearCacheArmed: number | null = null;
@@ -210,14 +219,20 @@ function syncUiState(): void {
   maxOutputValue.textContent = Number(maxOutputInput.value).toLocaleString('en-US');
 
   runBtn.disabled = !idle || !engine || !selectedImage || !selectedPrompt();
-  runBtn.textContent = running ? 'Reading…' : 'Read Document';
+  runBtn.textContent = running
+    ? 'Reading…'
+    : imageLoading && engine
+      ? 'Loading image…'
+      : 'Read Document';
   cancelBtn.disabled = !running || wasCancelled;
   if (!running) {
     runNote.textContent = !engine
       ? 'Load the model first.'
-      : selectedPrompt()
-        ? ''
-        : 'Enter a custom prompt.';
+      : imageLoading
+        ? 'Loading selected image…'
+        : selectedPrompt()
+          ? ''
+          : 'Enter a custom prompt.';
   }
   for (const button of [copyMarkdownBtn, copyTextBtn, downloadBtn]) {
     button.disabled = !idle || !finalOutput;
@@ -588,42 +603,109 @@ function showBlob(img: HTMLImageElement, blob: Blob | null): void {
   if (previous.startsWith('blob:')) URL.revokeObjectURL(previous);
 }
 
+async function decodeImageBlob(blob: Blob): Promise<DecodedImage> {
+  const bitmap = await createImageBitmap(blob);
+  const { width, height } = bitmap;
+  bitmap.close();
+  return { blob, width, height };
+}
+
+/**
+ * Fetches and decodes a bundled example once per session. Static Spaces serve
+ * Xet-backed PNGs with `cache-control: no-store`, so without an in-memory cache
+ * every example click re-downloads over the network while Read Document sits disabled.
+ */
+function loadExample(file: string): Promise<DecodedImage> {
+  const cached = examplePromises.get(file);
+  if (cached) return cached;
+  const pending = fetch(new URL(`examples/${file}`, document.baseURI))
+    .then(async (response) => {
+      if (!response.ok) throw new Error(`HTTP ${response.status} for ${file}`);
+      return decodeImageBlob(await response.blob());
+    })
+    .then((decoded) => {
+      readyExamples.set(file, decoded);
+      return decoded;
+    })
+    .catch((err) => {
+      examplePromises.delete(file);
+      throw err;
+    });
+  examplePromises.set(file, pending);
+  return pending;
+}
+
+function prefetchExamples(): void {
+  for (const example of EXAMPLE_IMAGES) {
+    void loadExample(example.file).catch(() => {
+      // Background prefetch failures are silent; clicking retries and reports.
+    });
+  }
+}
+
+function setPressedExample(exampleFile: string | null): void {
+  for (const [file, button] of exampleButtons) {
+    button.setAttribute('aria-pressed', String(file === exampleFile));
+  }
+}
+
+function applyDecodedImage(
+  decoded: DecodedImage,
+  name: string,
+  exampleFile: string | null,
+): void {
+  setPressedExample(exampleFile);
+  selectedImage = { blob: decoded.blob, name };
+  imageLoading = false;
+  showBlob(inputPreviewImg, decoded.blob);
+  inputInfo.textContent = `${decoded.width} × ${decoded.height} · ${formatBytes(decoded.blob.size)}`;
+  syncUiState();
+}
+
 async function selectImage(
-  source: Blob | Promise<Blob>,
+  source: Blob | Promise<DecodedImage>,
   name: string,
   exampleFile: string | null = null,
 ): Promise<void> {
   if (appState === 'running') return;
   const selectionId = ++imageSelectionId;
-  // Generate stays off until the new image is known to decode.
+  // Read stays off until the new image is known to decode.
   selectedImage = null;
+  imageLoading = true;
+  setPressedExample(exampleFile);
+  inputInfo.textContent = 'Loading image…';
   syncUiState();
-  for (const [file, button] of exampleButtons) {
-    button.setAttribute('aria-pressed', String(file === exampleFile));
-  }
   try {
-    const blob = await source;
-    const bitmap = await createImageBitmap(blob);
-    const { width, height } = bitmap;
-    bitmap.close();
+    const decoded = source instanceof Blob ? await decodeImageBlob(source) : await source;
     if (selectionId !== imageSelectionId) return;
-    selectedImage = { blob, name };
-    showBlob(inputPreviewImg, blob);
-    inputInfo.textContent = `${width} × ${height} · ${formatBytes(blob.size)}`;
+    applyDecodedImage(decoded, name, exampleFile);
   } catch (err) {
     if (selectionId !== imageSelectionId) return;
     console.warn('Failed to read the selected image', err);
+    imageLoading = false;
     showBlob(inputPreviewImg, null);
     inputInfo.textContent = '';
     setStatus(`Could not read ${name} as an image. Use a PNG, JPEG, or WebP file. Export PDF pages as images first.`, 'error');
+    syncUiState();
   }
-  syncUiState();
 }
 
-async function fetchExample(file: string): Promise<Blob> {
-  const response = await fetch(new URL(`examples/${file}`, document.baseURI));
-  if (!response.ok) throw new Error(`HTTP ${response.status} for ${file}`);
-  return response.blob();
+function selectExample(file: string): void {
+  if (appState === 'running') return;
+  if (
+    !imageLoading &&
+    selectedImage?.name === file &&
+    exampleButtons.get(file)?.getAttribute('aria-pressed') === 'true'
+  ) {
+    return;
+  }
+  const ready = readyExamples.get(file);
+  if (ready) {
+    imageSelectionId++;
+    applyDecodedImage(ready, file, file);
+    return;
+  }
+  void selectImage(loadExample(file), file, file);
 }
 
 function buildExampleGallery(): void {
@@ -638,9 +720,7 @@ function buildExampleGallery(): void {
     img.alt = '';
     img.loading = 'lazy';
     button.append(img, example.label);
-    button.addEventListener('click', () => {
-      void selectImage(fetchExample(example.file), example.file, example.file);
-    });
+    button.addEventListener('click', () => selectExample(example.file));
     examplesEl.append(button);
     exampleButtons.set(example.file, button);
   }
@@ -1042,4 +1122,8 @@ showDeviceBanner();
 void showGpuCapability();
 void refreshCacheState();
 void preferLocalModel();
-void selectImage(fetchExample(EXAMPLE_IMAGES[0].file), EXAMPLE_IMAGES[0].file, EXAMPLE_IMAGES[0].file);
+void selectImage(
+  loadExample(EXAMPLE_IMAGES[0].file),
+  EXAMPLE_IMAGES[0].file,
+  EXAMPLE_IMAGES[0].file,
+).finally(prefetchExamples);

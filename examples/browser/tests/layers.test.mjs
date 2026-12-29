@@ -448,3 +448,83 @@ test('model output never enters the page DOM, and object URLs are released', asy
   assert.equal(state.live, new Set(state.shown).size, 'only the images on screen hold object URLs');
   assert.deepEqual(pageErrors, []);
 });
+
+test('example switching reuses prefetched blobs and shows loading state on slow fetches', async () => {
+  const fresh = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  const tab = await fresh.newPage();
+  const tabErrors = [];
+  tab.on('pageerror', (err) => tabErrors.push(String(err)));
+  await tab.route(/@litert-lm\/core/, (route) =>
+    route.fulfill({
+      contentType: 'application/javascript',
+      body: route.request().url().includes('cache')
+        ? 'export const getDefaultModelCache = () => undefined;'
+        : STUB_CORE,
+    }),
+  );
+  await tab.addInitScript(() => {
+    Object.defineProperty(navigator, 'gpu', {
+      value: { requestAdapter: async () => ({ features: new Set(['shader-f16']) }) },
+    });
+  });
+
+  // Hold the fetch for `complex_illustration.png` to simulate slow HF Xet redirects.
+  let releaseSlowFetch;
+  const slowFetchGate = new Promise((resolve) => {
+    releaseSlowFetch = resolve;
+  });
+  const fetchCounts = new Map();
+  await tab.route(/\/examples\/[^/]+\.png$/, async (route) => {
+    const req = route.request();
+    const file = new URL(req.url()).pathname.split('/').pop();
+    if (req.resourceType() === 'fetch') {
+      fetchCounts.set(file, (fetchCounts.get(file) ?? 0) + 1);
+      if (file === 'complex_illustration.png') await slowFetchGate;
+    }
+    await route.continue();
+  });
+
+  await tab.goto(server.resolvedUrls.local[0]);
+  await tab.click('#loadBtn');
+  await tab.waitForSelector('#runBtn:enabled');
+
+  // Wait until background prefetch has warmed `bar_chart.png` (and started `complex_illustration.png`).
+  await tab.waitForFunction(
+    () => performance.getEntriesByType('resource').some((e) => e.name.endsWith('bar_chart.png')),
+  );
+  await tab.waitForTimeout(80);
+
+  // Cached switch: Generate stays enabled synchronously with zero extra fetches.
+  const barBefore = fetchCounts.get('bar_chart.png') ?? 0;
+  await tab.locator('.example', { hasText: 'Bar Chart' }).click();
+  assert.equal(await tab.locator('#runBtn').isEnabled(), true);
+  assert.equal((await tab.textContent('#runBtn')).trim(), 'Generate SVG');
+  assert.match(await tab.textContent('#inputInfo'), /640 × 480/);
+  assert.equal(fetchCounts.get('bar_chart.png') ?? 0, barBefore);
+
+  // In-flight slow example: reuses the single in-flight fetch and shows explicit loading text.
+  await tab.locator('.example', { hasText: 'Scenic Vector' }).click();
+  assert.equal(await tab.locator('#runBtn').isDisabled(), true);
+  assert.equal((await tab.textContent('#runBtn')).trim(), 'Loading image…');
+  assert.equal((await tab.textContent('#inputInfo')).trim(), 'Loading image…');
+  assert.equal(fetchCounts.get('complex_illustration.png'), 1);
+
+  // Switching back to cached Play Icon cancels the pending selection immediately.
+  await tab.locator('.example', { hasText: 'Play Icon' }).click();
+  assert.equal(await tab.locator('#runBtn').isEnabled(), true);
+  assert.equal((await tab.textContent('#runBtn')).trim(), 'Generate SVG');
+  assert.match(await tab.textContent('#inputInfo'), /512 × 512/);
+
+  // Releasing the delayed fetch must NOT clobber Play Icon, and must warm the cache for next click.
+  releaseSlowFetch();
+  await tab.waitForTimeout(100);
+  assert.match(await tab.textContent('#inputInfo'), /512 × 512/);
+
+  // Clicking Scenic Vector now is instant and makes zero additional fetches.
+  await tab.locator('.example', { hasText: 'Scenic Vector' }).click();
+  assert.equal(await tab.locator('#runBtn').isEnabled(), true);
+  assert.match(await tab.textContent('#inputInfo'), /800 × 560/);
+  assert.equal(fetchCounts.get('complex_illustration.png'), 1);
+  assert.deepEqual(tabErrors, []);
+  await fresh.close();
+});
