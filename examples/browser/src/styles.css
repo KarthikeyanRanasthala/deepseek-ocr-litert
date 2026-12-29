@@ -56,7 +56,7 @@
 }
 
 body {
-  max-width: 1240px;
+  max-width: 1360px;
   margin: 0 auto;
   padding: 24px 20px 40px;
 }
@@ -463,7 +463,7 @@ code {
 
 .columns {
   display: grid;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);
   align-items: start;
   gap: 16px;
   margin-top: 16px;
@@ -789,6 +789,479 @@ img:not([src]) {
   display: none;
 }
 
+/* Layers panel: beside the canvas when there is room, below it otherwise */
+
+#views {
+  container: views / inline-size;
+}
+
+.workspace {
+  display: grid;
+  gap: 12px;
+}
+
+.canvas {
+  min-width: 0;
+}
+
+.layers {
+  position: relative;
+  min-width: 0;
+}
+
+[data-code] .layers {
+  display: none;
+}
+
+.layers-box {
+  display: flex;
+  flex-direction: column;
+  max-height: 380px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--sunken);
+}
+
+@container views (min-width: 580px) {
+  #views:not([data-code]) .workspace:has(> .layers:not([hidden])) {
+    grid-template-columns: minmax(0, 1fr) clamp(232px, 34cqi, 272px);
+  }
+
+  /* Out of flow, so that a long list scrolls instead of outgrowing the canvas. */
+  .layers-box {
+    position: absolute;
+    inset: 0;
+    max-height: none;
+  }
+}
+
+.layers-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 8px 6px 12px;
+}
+
+.layers-head h3 {
+  margin: 0;
+}
+
+.layers-count {
+  min-width: 22px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.75rem;
+  font-weight: 650;
+  text-align: center;
+}
+
+.layers-play {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  margin-left: auto;
+  padding: 0 11px 0 9px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.layers-play:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.layers-play:disabled {
+  background: var(--check);
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.layers-play svg {
+  width: 13px;
+  height: 13px;
+}
+
+.layers-play:not(.is-playing) .icon-pause,
+.layers-play.is-playing .icon-play {
+  display: none;
+}
+
+.scrubber {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 8px 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.scrubber-track {
+  position: relative;
+  flex: 1;
+  height: 24px;
+  border-radius: 4px;
+}
+
+.scrubber-track:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.scrubber-track input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.scrubber-track input:disabled {
+  cursor: default;
+}
+
+.scrubber-segments {
+  display: flex;
+  align-items: center;
+  gap: clamp(1px, 1%, 3px);
+  height: 100%;
+}
+
+.scrubber-segments i {
+  flex: 1;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--line);
+  transition: height 120ms;
+}
+
+.scrubber:not(.is-disabled) .scrubber-track:hover i {
+  height: 8px;
+}
+
+.scrubber-segments i::before {
+  content: "";
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transform: scaleX(0);
+  transform-origin: left;
+}
+
+.scrubber-segments .is-done::before {
+  transform: none;
+}
+
+.scrubber-segments .is-playing::before {
+  animation: segment-fill var(--step-ms) linear;
+}
+
+.is-disabled .scrubber-segments {
+  opacity: 0.5;
+}
+
+@keyframes segment-fill {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+.scrubber-end {
+  display: flex;
+  justify-content: flex-end;
+  min-width: 60px;
+}
+
+.scrubber-step {
+  padding-right: 4px;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.is-streaming .scrubber-step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.is-streaming .scrubber-step::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: layer-pulse 1s ease-in-out infinite alternate;
+}
+
+.layers-reset {
+  min-height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.layers-reset:hover {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.layers-list {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  list-style: none;
+}
+
+.layers-list:empty {
+  display: none;
+}
+
+.layers-waiting {
+  padding: 16px 12px;
+}
+
+.layers-list:not(:empty) + .layers-waiting {
+  display: none;
+}
+
+.layer {
+  --row: var(--sunken);
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding-right: 4px;
+  border-radius: 6px;
+  background: var(--row);
+  animation: layer-in 320ms ease-out;
+}
+
+.layer:hover,
+.layer:focus-within {
+  --row: var(--card);
+}
+
+.layer.is-active {
+  --row: var(--accent-soft);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+@keyframes layer-in {
+  from {
+    opacity: 0;
+    background: var(--accent-soft);
+    transform: translateY(6px);
+  }
+}
+
+@keyframes layer-pulse {
+  to {
+    opacity: 0.3;
+  }
+}
+
+.layer-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 4px 6px 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.layer-main:focus-visible,
+.layer-action:focus-visible {
+  outline-offset: -2px;
+}
+
+.layer-swatches {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(2, 11px);
+  place-content: center;
+  gap: 2px;
+  width: 24px;
+  height: 24px;
+}
+
+.layer-swatches i {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 32%, transparent);
+}
+
+.layer-swatches i:only-child {
+  grid-column: 1 / -1;
+  width: 18px;
+  height: 18px;
+}
+
+.is-writing .layer-swatches {
+  animation: layer-pulse 600ms ease-in-out infinite alternate;
+}
+
+.layer-text {
+  display: grid;
+  min-width: 0;
+}
+
+.layer-name {
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.layer-detail {
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+.is-active .layer-name {
+  font-weight: 650;
+}
+
+.is-copied .layer-detail {
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.is-hidden .layer-name {
+  text-decoration: line-through;
+}
+
+.is-hidden .layer-main {
+  opacity: 0.5;
+}
+
+.is-pending .layer-main,
+.is-pending .layer-eye {
+  opacity: 0.35;
+}
+
+/* Copy and Solo cover the end of a long name on hover instead of reserving room. */
+.layer-extra {
+  position: absolute;
+  right: 34px;
+  display: flex;
+  background: var(--row);
+  box-shadow: -8px 0 8px var(--row);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.layer:is(:hover, :focus-within, .is-copied) .layer-extra {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.layer-action {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.layer-action:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.layer-action svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.layer-solo[aria-pressed="true"] {
+  color: var(--accent);
+}
+
+.is-copied .layer-copy {
+  color: var(--ok);
+}
+
+.layer:not(.is-copied) .icon-check,
+.is-copied .icon-copy,
+.layer:not(.is-hidden) .icon-eye-off,
+.is-hidden .icon-eye {
+  display: none;
+}
+
+/* Names the spotlighted, soloed, or newest layer on the canvas. */
+.layer-tag {
+  position: absolute;
+  bottom: 10px;
+  left: 10px;
+  max-width: calc(100% - 20px);
+  padding: 3px 9px;
+  overflow: hidden;
+  border-radius: 5px;
+  background: rgb(15 17 20 / 0.78);
+  color: #ffffff;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .layer,
+  .is-writing .layer-swatches,
+  .is-streaming .scrubber-step::before,
+  .scrubber-segments .is-playing::before {
+    animation: none;
+  }
+}
+
 #rawSvg {
   height: min(68vh, 560px);
   margin: 6px 0;
@@ -902,10 +1375,30 @@ footer {
     height: 44px;
   }
 
+  .layers-play,
+  .layers-reset {
+    min-height: 40px;
+  }
+
+  .scrubber-track,
+  .layer-action {
+    height: 40px;
+  }
+
   /* 16px stops iOS from zooming the page when a field is focused. */
   .field input,
   .field select {
     font-size: 16px;
+  }
+}
+
+/* No hover on touch screens, so Copy and Solo stay visible. */
+@media (hover: none) {
+  .layer-extra {
+    position: static;
+    box-shadow: none;
+    opacity: 1;
+    pointer-events: auto;
   }
 }
 

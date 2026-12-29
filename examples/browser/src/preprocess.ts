@@ -338,6 +338,28 @@ function sanitizeInlineStyle(rawStyle: string): string | null {
 }
 
 /**
+ * Turns a mid-stream prefix into well-formed XML: drops the trailing incomplete tag
+ * and closes every element that is still open, so a preview can show a layer while
+ * its `<g>` is being written. The result still goes through full sanitization.
+ */
+function closePartialSvg(partial: string): string | null {
+  const tagRe = /<!--[\s\S]*?-->|<(\/?)([\w:.-]+)(?:"[^"]*"|'[^']*'|[^"'<>])*>/g;
+  const open: string[] = [];
+  let end = 0;
+  for (let match = tagRe.exec(partial); match; match = tagRe.exec(partial)) {
+    const [tag, slash, name] = match;
+    if (slash) {
+      if (open.pop() !== name) return null;
+    } else if (name && !tag.endsWith('/>')) {
+      open.push(name);
+    }
+    end = tagRe.lastIndex;
+  }
+  if (end === 0) return null;
+  return partial.slice(0, end) + open.reverse().map((name) => `</${name}>`).join('');
+}
+
+/**
  * Extracts `<svg>...</svg>` (supporting nested `<svg>` elements by matching from
  * the first `<svg\b` to the last `</svg>`, or closing an in-progress stream preview)
  * and enforces a strict static SVG allowlist before rendering untrusted model output
@@ -360,11 +382,9 @@ export function sanitizeSvgForSafePreview(rawText: string, allowPartialStream = 
   if (hasClosing) {
     candidate = rawText.slice(start, end + '</svg>'.length);
   } else if (allowPartialStream) {
-    // Best-effort safe preview during streaming by trimming trailing incomplete tag
-    const partial = rawText.slice(start);
-    const lastClose = partial.lastIndexOf('>');
-    if (lastClose === -1) return { svg: null, xmlValid: false, error: null };
-    candidate = partial.slice(0, lastClose + 1) + '</svg>';
+    const closed = closePartialSvg(rawText.slice(start));
+    if (closed === null) return { svg: null, xmlValid: false, error: null };
+    candidate = closed;
   } else {
     return { svg: null, xmlValid: false, error: 'Incomplete SVG (missing closing </svg>)' };
   }

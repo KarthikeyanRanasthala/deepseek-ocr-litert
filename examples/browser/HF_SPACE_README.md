@@ -22,6 +22,7 @@ Convert an image to editable SVG in your browser. This Space runs [`baidu/Unlimi
 1. Click **Load Model**. The first load downloads 2.5–2.7 GB.
 2. Click **Generate SVG**. An example image is already selected, and you can drop, paste, or upload your own.
 3. Check the result in **Preview** or **Compare**, then copy or download the SVG.
+4. Explore the named layers in the **Layers** panel. Hover to spotlight one, click to isolate it, use the eye to hide it, or press **Play build** to watch the SVG assemble. Copy and Download export only the visible layers.
 
 ## Requirements
 

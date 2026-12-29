@@ -23,6 +23,7 @@ import {
   LOCAL_MODEL_FILE,
   MODEL_PRESETS,
 } from './config';
+import { createLayersPanel } from './layers-panel';
 import {
   preprocessImageForUnlimitedSvg,
   sanitizeSvgForSafePreview,
@@ -94,6 +95,7 @@ const statusEl = byId('status');
 const viewsEl = byId('views');
 const swatchesEl = byId('swatches');
 const svgPreviewImg = byId<HTMLImageElement>('svgPreview');
+const svgUnderlayImg = byId<HTMLImageElement>('svgUnderlay');
 const compareStage = byId('compareStage');
 const compareInputImg = byId<HTMLImageElement>('compareInput');
 const compareSvgImg = byId<HTMLImageElement>('compareSvg');
@@ -121,6 +123,12 @@ let cachedModelCount = 0;
 let clearCacheArmed: number | null = null;
 let finalSanitizedSvg: string | null = null;
 let finalDownloadName = 'unlimited-svg.svg';
+
+const layersPanel = createLayersPanel({
+  show: updateSvgPreview,
+  onFilterChange: syncExportLabels,
+  copyText,
+});
 
 // ---------------------------------------------------------------------------
 // Formatting and status
@@ -216,6 +224,13 @@ function syncUiState(): void {
   }
   copyBtn.disabled = !idle || !finalSanitizedSvg;
   downloadBtn.disabled = !idle || !finalSanitizedSvg;
+}
+
+/** Copy and Download export what is visible, and say so while layers are filtered. */
+function syncExportLabels(): void {
+  const filtered = layersPanel.isFiltered();
+  copyBtn.textContent = filtered ? 'Copy visible SVG' : 'Copy SVG';
+  downloadBtn.textContent = filtered ? 'Download visible .svg' : 'Download .svg';
 }
 
 function setAppState(next: AppState): void {
@@ -478,6 +493,7 @@ async function loadModel(): Promise<void> {
   loadAbort = abort;
   cancelLoadBtn.disabled = false;
   setLoadNote('');
+  layersPanel.stopBuild();
   setAppState('loading');
   const progress = trackLoadProgress(request.model instanceof File);
   let loaded = false;
@@ -682,13 +698,22 @@ function renderTemperature(): void {
 // ---------------------------------------------------------------------------
 
 let previewRequestId = 0;
+let previewFade: Animation | null = null;
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+
+function endPreviewFade(): void {
+  previewFade?.cancel();
+  previewFade = null;
+  showBlob(svgUnderlayImg, null);
+}
 
 /**
  * Shows sanitized SVG in the Preview and Compare tabs. Rendering only through
  * `<img src="blob:image/svg+xml">` keeps scripts and external loads disabled.
  * The new image is decoded off-screen first so that streaming doesn't flicker.
+ * With `fade`, it eases in over the previous frame, which waits in the underlay.
  */
-function updateSvgPreview(svgMarkup: string): void {
+function updateSvgPreview(svgMarkup: string, fade = false): void {
   const requestId = ++previewRequestId;
   const url = URL.createObjectURL(
     new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' }),
@@ -699,10 +724,20 @@ function updateSvgPreview(svgMarkup: string): void {
       URL.revokeObjectURL(url);
       return;
     }
+    endPreviewFade();
     const previous = svgPreviewImg.src;
+    if (fade && previous && !reducedMotion.matches) {
+      svgUnderlayImg.src = previous;
+      previewFade = svgPreviewImg.animate([{ opacity: 0 }, { opacity: 1 }], {
+        duration: 320,
+        easing: 'ease-out',
+      });
+      previewFade.onfinish = endPreviewFade;
+    } else if (previous.startsWith('blob:')) {
+      URL.revokeObjectURL(previous);
+    }
     svgPreviewImg.src = url;
     compareSvgImg.src = url;
-    if (previous.startsWith('blob:')) URL.revokeObjectURL(previous);
   };
   probe.onerror = () => URL.revokeObjectURL(url);
   probe.src = url;
@@ -710,12 +745,15 @@ function updateSvgPreview(svgMarkup: string): void {
 
 function clearOutput(): void {
   previewRequestId++;
+  endPreviewFade();
   showBlob(svgPreviewImg, null);
   compareSvgImg.removeAttribute('src');
   showBlob(compareInputImg, null);
   rawSvgEl.textContent = '';
   codeInfo.textContent = 'No output yet.';
   finalSanitizedSvg = null;
+  layersPanel.begin();
+  syncExportLabels();
 }
 
 function countElements(svgMarkup: string): number {
@@ -734,6 +772,7 @@ function selectTab(tab: HTMLButtonElement): void {
     byId(other.getAttribute('aria-controls') ?? '').hidden = !selected;
   }
   swatchesEl.hidden = tab.id === 'tab-code';
+  viewsEl.toggleAttribute('data-code', tab.id === 'tab-code');
 }
 
 tabs.forEach((tab, i) => {
@@ -887,7 +926,7 @@ async function runGeneration(): Promise<void> {
 
           rawSvgEl.textContent = rawText;
           const preview = sanitizeSvgForSafePreview(rawText, true);
-          if (preview.svg) updateSvgPreview(preview.svg);
+          if (preview.svg) layersPanel.update(preview.svg);
           const genSec = Math.max((now - tFirst) / 1000, 1e-3);
           const rate = `${((chunks - 1) / genSec).toFixed(1)} chunks/s`;
           runNote.textContent = `Writing SVG… ${rate}`;
@@ -927,7 +966,7 @@ async function runGeneration(): Promise<void> {
     if (finalCheck.svg && finalCheck.xmlValid) {
       finalSanitizedSvg = finalCheck.svg;
       elements = countElements(finalCheck.svg);
-      updateSvgPreview(finalCheck.svg);
+      layersPanel.update(finalCheck.svg);
       setStatus(
         `Done (${finishReason ?? 'stop'}): valid sanitized SVG (${finalCheck.svg.length} chars).`,
         'ok',
@@ -972,6 +1011,7 @@ async function runGeneration(): Promise<void> {
   } finally {
     window.clearInterval(waitingTimer);
     if (wasCancelled) setStatus('Generation cancelled.');
+    layersPanel.finish(finalSanitizedSvg !== null);
     setAppState('idle');
   }
 }
@@ -989,7 +1029,7 @@ cancelBtn.addEventListener('click', () => {
 
 downloadBtn.addEventListener('click', () => {
   if (!finalSanitizedSvg) return;
-  const blob = new Blob([finalSanitizedSvg], { type: 'image/svg+xml;charset=utf-8' });
+  const blob = new Blob([layersPanel.visibleSvg(finalSanitizedSvg)], { type: 'image/svg+xml;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -1018,10 +1058,10 @@ async function copyText(text: string): Promise<boolean> {
 
 copyBtn.addEventListener('click', async () => {
   if (!finalSanitizedSvg) return;
-  copyBtn.textContent = (await copyText(finalSanitizedSvg)) ? 'Copied ✓' : 'Copy failed';
-  setTimeout(() => {
-    copyBtn.textContent = 'Copy SVG';
-  }, 1500);
+  copyBtn.textContent = (await copyText(layersPanel.visibleSvg(finalSanitizedSvg)))
+    ? 'Copied ✓'
+    : 'Copy failed';
+  setTimeout(syncExportLabels, 1500);
 });
 
 // ---------------------------------------------------------------------------
